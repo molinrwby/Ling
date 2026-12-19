@@ -1,0 +1,19 @@
+{
+  "id": "editor-markdown",
+  "name": "Markdown 编辑器",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "compat": {
+    "minAppVersion": "0.2.0",
+    "formatVersion": 2
+  },
+  "description": "带语法高亮、快捷键与格式工具栏的 Markdown 章节编辑器。可停用或替换。",
+  "author": "翎羽",
+  "defaultEnabled": true,
+  "editor": {
+    "type": "markdown",
+    "label": "Markdown",
+    "description": "使用 Markdown 标记写作，提供语法高亮与快捷编辑"
+  },
+  "client": "client.js"
+}

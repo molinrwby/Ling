@@ -1,0 +1,23 @@
+{
+  "id": "ebook-reader",
+  "name": "电子书",
+  "tags": [
+    "阅读"
+  ],
+  "version": "0.3.0",
+  "apiVersion": 2,
+  "compat": {
+    "minAppVersion": "0.2.5",
+    "formatVersion": 2
+  },
+  "description": "在原页沉浸阅读当前书稿，或从侧栏进入 EPUB、TXT、PDF 个人书架与管理员发布的试读样书。",
+  "author": "翎羽",
+  "defaultEnabled": false,
+  "accountSocial": true,
+  "server": "server.mjs",
+  "client": "client.js",
+  "styles": [
+    "preview.css",
+    "host.css"
+  ]
+}

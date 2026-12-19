@@ -1,0 +1,5 @@
+data/
+_tmp/
+node_modules/
+*.log
+release/

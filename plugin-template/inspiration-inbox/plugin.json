@@ -1,0 +1,27 @@
+{
+  "id": "inspiration-inbox",
+  "name": "灵感收集箱",
+  "tags": ["灵感素材"],
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "compat": { "minAppVersion": "0.2.0", "formatVersion": 2 },
+  "description": "把随时想到的句子、设定和片段收进当前书的专属灵感箱，写不下去时再翻出来。",
+  "author": "翎羽",
+  "defaultEnabled": true,
+  "server": "server.mjs",
+  "client": "client.js",
+  "styles": ["client.css"],
+  "settings": [
+    {
+      "key": "maxItems",
+      "label": "每本书最多保留的灵感条数",
+      "description": "只影响你自己的灵感收集箱。调低上限不会删除已有灵感，但达到上限后需要先删掉一些才能继续收集。",
+      "type": "number",
+      "scope": "user",
+      "default": 200,
+      "min": 10,
+      "max": 500,
+      "step": 10
+    }
+  ]
+}

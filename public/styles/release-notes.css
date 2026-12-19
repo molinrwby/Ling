@@ -1,0 +1,57 @@
+.release-notes {
+  --rn-paper: var(--surface, #fffdf7);
+  --rn-text: var(--text, #252b25);
+  --rn-muted: var(--text-soft, #535d55);
+  --rn-green: var(--accent-strong, #204937);
+  --rn-wash: var(--accent-soft, #eff2e8);
+  --rn-line: var(--border, #d7dfd2);
+  box-sizing: border-box;
+  width: min(680px, calc(100% - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--rn-line);
+  border-radius: 22px;
+  overflow: hidden;
+  color: var(--rn-text);
+  background: var(--rn-paper);
+  box-shadow: 0 24px 90px #17291b48;
+  overflow-wrap: anywhere;
+}
+.release-notes[open] { display: flex; flex-direction: column; }
+.release-notes::backdrop { background: #192b2566; }
+.release-notes__hero {
+  flex: none;
+  padding: 26px 30px 23px;
+  border-bottom: 1px solid var(--rn-line);
+  background: linear-gradient(135deg, var(--rn-wash), var(--rn-paper));
+}
+.release-notes__eyebrow { color: var(--rn-green); font-size: 13px; font-weight: 700; letter-spacing: .1em; }
+.release-notes__heading { margin: 9px 0 1px; font: 700 clamp(25px, 4.5vw, 37px)/1.25 'Songti SC', SimSun, serif; letter-spacing: .035em; }
+.release-notes__summary { margin: 8px 0 0; color: var(--rn-muted); }
+.release-notes__content { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 20px 30px 16px; }
+.release-notes__content:focus-visible { outline: 2px solid var(--rn-green); outline-offset: -3px; }
+.release-notes__version + .release-notes__version { margin-top: 18px; border-top: 1px solid var(--rn-line); padding-top: 16px; }
+.release-notes__version-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; color: var(--rn-green); font-size: 16px; }
+.release-notes__badge { padding: 2px 9px; border-radius: 7px; background: var(--rn-wash); font-variant-numeric: tabular-nums; }
+.release-notes__date { display: block; margin: 3px 0 11px; color: var(--rn-muted); font-size: 12px; }
+.release-notes__changes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.release-notes__change { border: 1px solid var(--rn-line); border-radius: 12px; padding: 11px 13px 12px; }
+.release-notes__change:last-child:nth-child(odd) { grid-column: 1/-1; }
+.release-notes__change h4 { margin: 0 0 3px; color: var(--rn-green); font-size: 15px; }
+.release-notes__change p { margin: 0; color: var(--rn-muted); font-size: 13px; line-height: 1.6; }
+.release-notes__footer { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 30px; border-top: 1px solid var(--rn-line); }
+.release-notes__footer small { color: var(--rn-muted); line-height: 1.45; }
+.release-notes__action { flex: none; padding: 9px 20px; border: 1px solid var(--rn-green); border-radius: 9px; color: var(--rn-paper); background: var(--rn-green); font: inherit; font-weight: 700; cursor: pointer; }
+.release-notes__action:hover { opacity: .88; }
+.release-notes__action:focus-visible { outline: 2px solid var(--rn-green); outline-offset: 3px; }
+@media (max-width: 550px) {
+  .release-notes__changes { grid-template-columns: 1fr; }
+  .release-notes__hero, .release-notes__content, .release-notes__footer { padding-inline: 18px; }
+  .release-notes__hero { padding-block: 17px; }
+  .release-notes__content { padding-block: 14px; }
+}
+@media (max-height: 340px) {
+  .release-notes__hero, .release-notes__footer { padding-block: 8px; }
+}

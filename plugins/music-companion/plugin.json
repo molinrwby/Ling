@@ -1,0 +1,17 @@
+{
+  "id": "music-companion",
+  "name": "随笺听 · 写作伴奏",
+  "version": "1.1.0",
+  "apiVersion": 2,
+  "compat": {
+    "minAppVersion": "0.2.0",
+    "formatVersion": 2
+  },
+  "description": "粘贴网易云音乐或 Spotify 的单曲、专辑、歌单链接，在独立浮窗中播放。收起后继续听，最近使用保存在本机。",
+  "defaultEnabled": true,
+  "client": "client.js",
+  "styles": [
+    "client.css"
+  ],
+  "author": "翎羽"
+}

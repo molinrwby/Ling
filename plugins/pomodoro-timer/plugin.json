@@ -1,0 +1,18 @@
+{
+  "id": "pomodoro-timer",
+  "name": "番茄钟",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "compat": {
+    "minAppVersion": "0.2.0",
+    "formatVersion": 2
+  },
+  "description": "把写作拆成一段段专注：番茄计时、短休息与长休息，结束时会提醒，并记录今日与最近七天的专注节奏。",
+  "author": "翎羽",
+  "defaultEnabled": true,
+  "server": "server.mjs",
+  "client": "client.js",
+  "styles": [
+    "client.css"
+  ]
+}

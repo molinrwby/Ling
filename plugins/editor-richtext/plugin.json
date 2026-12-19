@@ -1,0 +1,19 @@
+{
+  "id": "editor-richtext",
+  "name": "富文本编辑器",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "compat": {
+    "minAppVersion": "0.2.0",
+    "formatVersion": 2
+  },
+  "description": "所见即所得的富文本编辑器；停用后富文本章节只读保护、可导出，不降级保存。",
+  "author": "翎羽",
+  "defaultEnabled": true,
+  "editor": {
+    "type": "rich",
+    "label": "富文本",
+    "description": "所见即所得的排版式写作，支持字号、高亮、表格与自定义内容块"
+  },
+  "client": "client.js"
+}

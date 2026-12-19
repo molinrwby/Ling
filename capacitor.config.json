@@ -1,0 +1,12 @@
+{
+  "appId": "cn.ling.writing",
+  "appName": "翎",
+  "webDir": "mobile/www",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

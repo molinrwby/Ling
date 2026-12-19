@@ -1,0 +1,14 @@
+{
+  "id": "ai-writing-assistant",
+  "name": "AI 写作台",
+  "tags": ["AI 写作", "写作辅助"],
+  "version": "0.5.0",
+  "apiVersion": 2,
+  "compat": { "minAppVersion": "0.2.0", "formatVersion": 2 },
+  "description": "用书房共享模型或个人 API 辅助润色、续写与提出写作建议。回复先预览，确认后再写回正文。",
+  "author": "翎羽",
+  "defaultEnabled": true,
+  "server": "server.mjs",
+  "client": "client.js",
+  "styles": ["client.css"]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "editor-plaintext",
+  "name": "纯文本编辑器",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "compat": {
+    "minAppVersion": "0.2.0",
+    "formatVersion": 2
+  },
+  "description": "简洁、等宽友好的纯文本章节编辑器。可停用或替换为其他提供者。",
+  "author": "翎羽",
+  "defaultEnabled": true,
+  "editor": {
+    "type": "plain",
+    "label": "纯文本",
+    "description": "不带 Markdown 标记的纯文本写作"
+  },
+  "client": "client.js"
+}

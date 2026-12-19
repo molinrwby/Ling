@@ -1,0 +1,62 @@
+appId: studio.ling.writing
+productName: 翎
+copyright: Copyright © 2026 翎
+directories:
+  output: release
+  buildResources: build
+files:
+  - desktop/main.cjs
+  - desktop/lib.cjs
+  - desktop/cloud-api.cjs
+  - desktop/cloud-gateway.cjs
+  - desktop/update.cjs
+  - desktop/music-preload.cjs
+  - desktop/music-volume.cjs
+  - src/**/*
+  - public/**/*
+  - plugins/**/*
+  - build/icon.png
+  - package.json
+  - 启动翎.bat
+asar: true
+asarUnpack:
+  - src/**/*
+  - public/**/*
+  - plugins/**/*
+  # The standalone Node service resolves dependencies outside app.asar.
+  - node_modules/yjs/**/*
+  - node_modules/y-protocols/**/*
+  - node_modules/lib0/**/*
+  - node_modules/isomorphic.js/**/*
+  - node_modules/ws/**/*
+compression: normal
+# Update configuration is supplied by the explicit signed-build hook, not by
+# electron-builder's automatic provider discovery.
+publish: null
+afterPack: scripts/embed-update-config.cjs
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: "Ling-Setup-${version}-${arch}.${ext}"
+  requestedExecutionLevel: asInvoker
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 翎
+  uninstallDisplayName: 翎 · 写作工作台
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  artifactName: "Ling-Setup-${version}-${arch}.${ext}"
+npmRebuild: false
+buildDependenciesFromSource: false
+nodeGypRebuild: false
+toolsets:
+  # Prefer the newer winCodeSign toolset when cross-building release metadata.
+  # Windows rcedit may still require a writable electron-builder cache.
+  winCodeSign: "1.1.0"

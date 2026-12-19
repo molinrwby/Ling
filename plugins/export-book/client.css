@@ -1,0 +1,124 @@
+.export-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  color: var(--text, #252822);
+}
+
+.export-current {
+  display: grid;
+  gap: 5px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border, rgba(37, 40, 34, .1));
+}
+
+.export-eyebrow {
+  color: var(--muted, #777b70);
+  font-size: 11px;
+  letter-spacing: .08em;
+}
+
+.export-current strong {
+  overflow: hidden;
+  color: var(--text, #252822);
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-current [data-export-book-meta] {
+  color: var(--muted, #777b70);
+  font-size: 12px;
+}
+
+.export-format {
+  display: grid;
+  gap: 8px;
+}
+
+.export-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--border, rgba(37, 40, 34, .1));
+  border-radius: 10px;
+  background: var(--surface, #fbf8f2);
+  cursor: pointer;
+  transition: border-color .15s ease, background .15s ease;
+}
+
+.export-option:has(input:checked) {
+  border-color: var(--accent, #b65435);
+  background: var(--accent-soft, #f6e5dd);
+}
+
+.export-option:has(input:focus-visible) {
+  outline: 2px solid var(--accent, #b65435);
+  outline-offset: 2px;
+}
+
+.export-option input {
+  margin: 3px 0 0;
+  accent-color: var(--accent, #b65435);
+}
+
+.export-option span {
+  display: grid;
+  gap: 3px;
+}
+
+.export-option strong {
+  color: var(--text, #252822);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.export-option small {
+  color: var(--muted, #777b70);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.export-submit {
+  height: 40px;
+  border: 0;
+  border-radius: 9px;
+  padding: 0 16px;
+  color: #fffaf3;
+  background: var(--accent, #b65435);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: .02em;
+  cursor: pointer;
+  transition: background .15s ease, transform .15s ease;
+}
+
+.export-submit:hover:not(:disabled) {
+  background: var(--accent-strong, #9c452b);
+}
+
+.export-submit:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.export-submit:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+.export-submit:focus-visible {
+  outline: 2px solid var(--accent, #b65435);
+  outline-offset: 3px;
+}
+
+.export-hint {
+  margin: -4px 0 0;
+  color: var(--muted, #777b70);
+  font-size: 11px;
+  line-height: 1.65;
+}

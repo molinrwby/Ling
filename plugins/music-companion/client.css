@@ -1,0 +1,34 @@
+.ling-music {
+  position: fixed; z-index: 56; right: 12px; bottom: calc(44px + env(safe-area-inset-bottom));
+  color: var(--text); font-size: 13px; line-height: 1.55;
+}
+.ling-music [hidden] { display: none !important; }
+.ling-music .lm-card, .ling-music .lm-mini {
+  background: var(--paper); border: 1px solid var(--border-strong); box-shadow: var(--shadow);
+  border-radius: 16px; padding: 14px;
+}
+.ling-music .lm-card {
+  width: min(388px, calc(100vw - 24px)); max-height: calc(100dvh - 70px - env(safe-area-inset-bottom));
+  overflow: auto; overscroll-behavior: contain;
+}
+.ling-music .lm-mini { display: flex; padding: 3px; border-radius: 22px; }
+.ling-music .lm-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ling-music strong { font: bold 17px var(--editor-font); color: var(--accent); }
+.ling-music button, .ling-music input { padding: 7px 10px; border-radius: 10px; border: 1px solid transparent; background: transparent; }
+.ling-music button { flex-shrink: 0; color: var(--text-soft); }
+.ling-music button:hover { background: var(--accent-soft); color: var(--text); }
+.ling-music button.lm-primary { color: white; background: var(--accent); padding-inline: 18px; }
+.ling-music button.lm-primary:hover { background: var(--accent-strong); }
+.ling-music form, .ling-music [data-now] { margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--border); }
+.ling-music input { min-width: 0; width: 100%; background: var(--surface); border-color: var(--border); }
+.ling-music label input { display: block; margin: 6px 0 8px; }
+.ling-music iframe { display: block; width: 100%; border: 0; border-radius: 12px; margin: 5px 0; }
+.ling-music [data-source], .ling-music small { font-size: 12px; color: var(--text-soft); }
+.ling-music small, .ling-music details { display: block; margin-top: 12px; }
+.ling-music summary { cursor: pointer; }
+.ling-music b, .ling-music [data-list] button:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.ling-music p { color: var(--danger); margin: 8px 0; }
+.ling-music p:empty { display: none; }
+.ling-music input[type=range] { padding: 0; accent-color: var(--accent); cursor: pointer; }
+.ling-music output { min-width: 4ch; font-variant-numeric: tabular-nums; text-align: right; }
+.ling-music [data-volume-info] { margin: 0 0 6px; }

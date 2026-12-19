@@ -1,0 +1,16 @@
+.ling-ebook-entry { display:block; width:calc(100% - 24px); margin:8px 12px; padding:10px 12px; text-align:start; color:inherit; background:transparent; border:1px solid var(--border,#cabbb0); border-radius:8px; cursor:pointer; font:inherit; }
+.ling-ebook-entry:hover,.ling-ebook-entry:focus-visible { border-color:var(--accent,#98484d); }
+.ling-ebook-entry::before { content:'▤'; margin-inline-end:8px; }
+#app-view.ling-ebook-reading > :not(.workspace),
+#app-view.ling-ebook-reading > .workspace > :not(#main),
+#app-view.ling-ebook-reading #main > :not(.ling-ebook-host),
+body:has(#app-view.ling-ebook-reading) > :is(.selection-toolbar, .slash-menu) { display:none !important; }
+#app-view.ling-ebook-reading > .workspace { margin:0; transition:none; }
+#app-view.ling-ebook-reading #main { overflow:hidden; }
+.ling-ebook-host[hidden] { display:none !important; }
+.ling-ebook-host { height:100%; min-height:0; }
+.ling-ebook-host > .ling-reader { display:flex; flex-direction:column; height:100%; }
+.ling-ebook-host .lr-stage { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
+.ling-ebook-host .lr-reader:has(.lr-reader-grid) { height:100%; }
+.ling-ebook-host .lr-reader-grid { height:100%; }
+.ling-ebook-host .lr-reader-grid .lr-scroll { flex:1; min-height:0; height:auto; }

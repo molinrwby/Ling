@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#143c33">
+  <title>翎 · 连接你的书房</title>
+  <style>
+    :root { color-scheme: dark; --ink:#f7edda; --muted:#b6c7bd; --line:rgba(231,222,201,.2); --paper:#f7f0e3; --accent:#cf673e; --accent-deep:#aa4d2c; --green:#1a4b3d; }
+    * { box-sizing:border-box; }
+    html, body { margin:0; min-height:100%; }
+    body { min-height:100vh; min-height:100dvh; display:grid; place-items:center; padding:28px 20px calc(28px + env(safe-area-inset-bottom)); color:var(--ink); font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong",SimSun,serif;
+      background:radial-gradient(900px 500px at 88% 8%, rgba(208,125,78,.24), transparent 65%), radial-gradient(740px 540px at 0 100%, rgba(34,118,94,.35), transparent 65%), linear-gradient(145deg,#0d3029 0%,#164539 52%,#0e2d27 100%); }
+    body::before { content:"翎"; position:fixed; right:-62px; top:5%; font-size:min(50vw,430px); line-height:1; color:rgba(244,230,199,.035); pointer-events:none; user-select:none; }
+    main { width:min(100%,480px); position:relative; }
+    .brand { display:flex; align-items:center; gap:14px; margin:0 0 24px 2px; }
+    .seal { width:52px; height:52px; border-radius:13px; display:grid; place-items:center; flex:none; color:#fff4e3; font-weight:800; font-size:27px; background:linear-gradient(145deg,#dc7549,#aa4d2c); box-shadow:inset 0 0 0 1px rgba(255,244,225,.35), 0 8px 22px rgba(0,0,0,.19); }
+    .brand strong { display:block; font-size:30px; line-height:1.08; letter-spacing:.12em; }
+    .brand small { display:block; margin-top:5px; color:#bcd0c3; font:500 12px/1.5 system-ui,sans-serif; letter-spacing:.16em; }
+    .eyebrow { margin:0 0 8px; color:#e7a17d; font:700 10px/1.4 system-ui,sans-serif; letter-spacing:.18em; text-transform:uppercase; }
+    .card { color:#302e29; background:linear-gradient(155deg,#fffaf0,#f2e7d4); border:1px solid rgba(255,255,255,.55); border-radius:22px; padding:28px 26px 25px; box-shadow:0 28px 68px rgba(0,0,0,.28), inset 0 1px 0 #fff; }
+    h1 { margin:0 0 10px; color:#18352c; font-size:27px; line-height:1.35; letter-spacing:.02em; }
+    .lead { margin:0 0 22px; color:#5d6259; font:400 14px/1.85 system-ui,"Microsoft YaHei",sans-serif; }
+    label { display:block; margin-bottom:7px; color:#343d36; font:700 13px/1.5 system-ui,"Microsoft YaHei",sans-serif; }
+    .field { display:flex; align-items:center; gap:8px; border:1px solid #cbbdab; border-radius:12px; background:#fffdf8; padding:0 12px; transition:border-color .15s, box-shadow .15s; }
+    .field:focus-within { border-color:#b55131; box-shadow:0 0 0 3px rgba(181,81,49,.15); }
+    .field span { color:#8b6a54; font:600 12px/1 system-ui,sans-serif; }
+    input { width:100%; height:48px; border:0; outline:0; background:transparent; color:#22332d; font:500 15px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; }
+    input::placeholder { color:#9b9184; }
+    .hint { margin:8px 0 0; color:#777469; font:400 12px/1.8 system-ui,"Microsoft YaHei",sans-serif; }
+    button { width:100%; height:48px; margin-top:19px; border:0; border-radius:12px; color:#fff8ed; background:linear-gradient(135deg,var(--accent),var(--accent-deep)); font:700 15px/1 system-ui,"Microsoft YaHei",sans-serif; letter-spacing:.05em; cursor:pointer; box-shadow:0 8px 18px rgba(163,74,42,.22); -webkit-tap-highlight-color:transparent; }
+    button:active { transform:translateY(1px); }
+    button:disabled { opacity:.65; cursor:wait; }
+    .status { min-height:20px; margin:11px 0 0; color:#a33c2d; font:500 12px/1.6 system-ui,"Microsoft YaHei",sans-serif; }
+    .status.ok { color:#19634e; }
+    .steps { display:grid; gap:9px; margin:24px 3px 0; padding:0; list-style:none; color:#d0ded5; font:400 13px/1.75 system-ui,"Microsoft YaHei",sans-serif; }
+    .steps li { display:flex; align-items:flex-start; gap:10px; }
+    .steps b { flex:none; width:21px; height:21px; margin-top:1px; border:1px solid rgba(222,232,223,.32); border-radius:50%; display:grid; place-items:center; color:#f1c3a3; font:700 10px/1 system-ui,sans-serif; }
+    footer { margin:22px 4px 0; color:#9eb5a8; text-align:center; font:400 11px/1.9 system-ui,"Microsoft YaHei",sans-serif; }
+    @media (max-width:360px) { .card { padding:23px 19px 21px; } h1 { font-size:24px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">
+      <span class="seal" aria-hidden="true">翎</span>
+      <div><strong>翎</strong><small>把故事写下去 · Android</small></div>
+    </div>
+    <section class="card" aria-labelledby="title">
+      <p class="eyebrow">LING · WRITING STUDIO</p>
+      <h1 id="title">连接你的书房</h1>
+      <p class="lead">翎的安卓端是你的自托管书房入口。填写书房服务地址；在同一 Wi-Fi 下可直接使用，离开家后仍可继续写作，恢复连接后自动同步。</p>
+      <form id="server-form" novalidate>
+        <label for="server-url">书房服务地址</label>
+        <div class="field"><span>⌁</span><input id="server-url" name="server-url" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" maxlength="300" placeholder="http://192.168.1.20:4317" aria-describedby="server-hint"></div>
+        <p class="hint" id="server-hint">在运行翎的电脑上启动服务，并填写这台电脑的局域网地址与端口。支持 http:// 或 https://；末尾斜杠会自动省略。</p>
+        <button id="connect-btn" type="submit">保存并连接书房</button>
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+    <ol class="steps" aria-label="使用步骤">
+      <li><b>1</b><span>在电脑上运行翎，并确认手机与电脑连接到同一 Wi-Fi。</span></li>
+      <li><b>2</b><span>填入电脑上的服务地址，打开已登录的书房；首次访问需要连上服务器。</span></li>
+      <li><b>3</b><span>断网时照常写，联网后回到同一书房同步。更换服务器时清除本应用数据后重新填写。</span></li>
+    </ol>
+    <footer>书稿保存在你自己指定的服务器上<br>翎 · 安卓版</footer>
+  </main>
+  <script>
+    const form = document.getElementById('server-form');
+    const input = document.getElementById('server-url');
+    const button = document.getElementById('connect-btn');
+    const status = document.getElementById('status');
+
+    function normalizeServerUrl(raw) {
+      const value = String(raw || '').trim();
+      if (!value) throw new Error('请先填写书房服务地址。');
+      let parsed;
+      try { parsed = new URL(value); } catch { throw new Error('地址格式不正确，请填写完整的 http:// 或 https:// 地址。'); }
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('仅支持 http:// 或 https:// 开头的地址。');
+      if (!parsed.hostname || parsed.username || parsed.password) throw new Error('地址中不要填写用户名或密码。');
+      if (parsed.search || parsed.hash) throw new Error('服务地址不需要包含问号参数或 # 片段。');
+      const path = parsed.pathname.replace(/\/+$/, '');
+      return parsed.origin + path;
+    }
+
+    input.addEventListener('input', () => { status.textContent = ''; status.classList.remove('ok'); });
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      try {
+        const url = normalizeServerUrl(input.value);
+        if (!window.LingAndroid || typeof window.LingAndroid.saveServerUrl !== 'function') {
+          status.textContent = '请在 Android 应用内完成服务器地址设置。';
+          return;
+        }
+        button.disabled = true;
+        button.textContent = '正在连接…';
+        const result = window.LingAndroid.saveServerUrl(url);
+        if (result !== 'ok') throw new Error(result || '无法保存服务器地址，请重试。');
+        input.value = url;
+        status.classList.add('ok');
+        status.textContent = '已保存，正在打开书房…';
+      } catch (error) {
+        status.classList.remove('ok');
+        status.textContent = error instanceof Error ? error.message : String(error);
+        button.disabled = false;
+        button.textContent = '保存并连接书房';
+      }
+    });
+    input.focus({ preventScroll: true });
+  </script>
+</body>
+</html>

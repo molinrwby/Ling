@@ -1,0 +1,42 @@
+diff --git a/src/core.mjs b/src/core.mjs
+index ac05e8c..c199d84 100644
+--- a/src/core.mjs
++++ b/src/core.mjs
+@@ -238,10 +238,10 @@ export function createCore(store, emit = async () => {}, { collab = null } = {})
+ 
+   async function permanentDeleteBook(actor, bookId) {
+     requireRole(actor, bookId, 'owner');
+-    const book = store.getBook(bookId).chapters.map((chapter) => chapter.id);
+-    if (collab) for (const chapterId of book) await collab.reloadChapter(chapterId, '这本书已被彻底删除');
++    const chapterIds = store.trashedBookChapterIds(bookId);
++    if (collab) for (const chapterId of chapterIds) await collab.reloadChapter(chapterId, '这本书已被彻底删除');
+     const result = store.permanentDeleteBook(bookId);
+-    for (const chapterId of book) snapshotFingerprints.delete(chapterId);
++    for (const chapterId of chapterIds) snapshotFingerprints.delete(chapterId);
+     await emitSafe('book.purged', { bookId, actorId: actor.id });
+     await emitSafe('trash.changed', { actorId: actor.id });
+     return result;
+diff --git a/src/store.mjs b/src/store.mjs
+index a19e541..278489d 100644
+--- a/src/store.mjs
++++ b/src/store.mjs
+@@ -520,12 +520,16 @@ export class Store {
+     return this._bookView(book);
+   }
+ 
+-  permanentDeleteBook(bookId) {
+-    const book = this.library.books.find((item) => item.id === bookId);
+-    if (!book) throw notFoundError('没有找到这本书');
++  trashedBookChapterIds(bookId) {
++    const book = this._getAnyBookRef(bookId);
+     if (!book.trashedAt) throw conflictError('请先将书籍移入回收站再彻底删除');
+     const chapterIds = new Set(book.chapterIds);
+     for (const record of this.library.trash.chapters) if (record.bookId === bookId) chapterIds.add(record.id);
++    return chapterIds;
++  }
++
++  permanentDeleteBook(bookId) {
++    const chapterIds = this.trashedBookChapterIds(bookId);
+     for (const chapterId of chapterIds) {
+       safeUnlink(this._chapterPath(chapterId));
+       safeUnlink(path.join(this.collabDir, `${chapterId}.bin`));

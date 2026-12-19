@@ -1,0 +1,17 @@
+{
+  "id": "export-book",
+  "name": "导出全书",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "compat": {
+    "minAppVersion": "0.2.0",
+    "formatVersion": 2
+  },
+  "description": "按章节顺序把当前书籍合并导出为 TXT 或 Markdown 文件，全程在本机完成。",
+  "author": "翎羽",
+  "defaultEnabled": true,
+  "client": "client.js",
+  "styles": [
+    "client.css"
+  ]
+}
