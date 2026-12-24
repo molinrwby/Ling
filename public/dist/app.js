@@ -933,7 +933,7 @@ var ClientPluginHost = class {
 };
 
 // src/release-version.json
-var version = "0.3.0";
+var version = "0.3.3";
 
 // public/src/extension-catalog.mjs
 var collator = new Intl.Collator("zh-CN", { numeric: true });

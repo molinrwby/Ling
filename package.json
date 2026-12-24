@@ -1,6 +1,6 @@
 {
   "name": "ling-writing",
-  "version": "0.3.0",
+  "version": "0.3.3",
   "main": "desktop/main.cjs",
   "private": true,
   "type": "module",
@@ -16,7 +16,7 @@
     "desktop:dist": "npm run build && electron-builder --win nsis --x64 --publish never",
     "cap:sync": "cap sync android",
     "android:sync": "npm run build && cap sync android",
-    "test": "node tests/api.test.mjs && node tests/template.test.mjs && node --test tests/bookshelf.test.mjs tests/book-recommendations.test.mjs tests/chapter-comments.test.mjs tests/cloud-api.test.mjs tests/cloud-gateway.test.mjs tests/cloud-plugin-lifecycle.test.mjs tests/pomodoro.test.mjs tests/security.test.mjs tests/collab-security.test.mjs tests/access-lifecycle.test.mjs tests/backup.test.mjs tests/migration.test.mjs tests/richtext.test.mjs tests/editor-plugins.test.mjs tests/plugin-isolation.test.mjs tests/inspiration-inbox.test.mjs tests/plugin-settings.test.mjs tests/manuscript-access.test.mjs tests/plugin-compatibility.test.mjs tests/plugin-lifecycle.test.mjs tests/plugin-layouts.test.mjs tests/desktop.test.mjs tests/android-shell.test.mjs tests/save-receipts.test.mjs tests/save-client.test.mjs tests/trash-book.test.mjs tests/music-companion.test.mjs tests/music-cloud.test.mjs tests/music-volume.test.cjs tests/snapshot-sync.test.mjs tests/desktop-listen.test.mjs tests/restore-inspector.test.mjs tests/installer-manifest.test.mjs tests/portable-source-audit.test.mjs tests/device-sessions.test.mjs tests/device-sessions-api.test.mjs tests/password-reset.test.mjs tests/registration-approval.test.mjs tests/user-deletion.test.mjs tests/release-notes.test.mjs",
+    "test": "node tests/api.test.mjs && node tests/template.test.mjs && node --test tests/bookshelf.test.mjs tests/character-cards.test.mjs tests/book-recommendations.test.mjs tests/chapter-comments.test.mjs tests/cloud-api.test.mjs tests/cloud-gateway.test.mjs tests/cloud-plugin-lifecycle.test.mjs tests/pomodoro.test.mjs tests/security.test.mjs tests/collab-security.test.mjs tests/access-lifecycle.test.mjs tests/backup.test.mjs tests/migration.test.mjs tests/richtext.test.mjs tests/editor-plugins.test.mjs tests/plugin-isolation.test.mjs tests/inspiration-inbox.test.mjs tests/plugin-settings.test.mjs tests/manuscript-access.test.mjs tests/plugin-compatibility.test.mjs tests/plugin-lifecycle.test.mjs tests/plugin-layouts.test.mjs tests/desktop.test.mjs tests/android-shell.test.mjs tests/save-receipts.test.mjs tests/save-client.test.mjs tests/trash-book.test.mjs tests/music-companion.test.mjs tests/music-cloud.test.mjs tests/music-volume.test.cjs tests/snapshot-sync.test.mjs tests/desktop-listen.test.mjs tests/restore-inspector.test.mjs tests/installer-manifest.test.mjs tests/portable-source-audit.test.mjs tests/device-sessions.test.mjs tests/device-sessions-api.test.mjs tests/password-reset.test.mjs tests/registration-approval.test.mjs tests/user-deletion.test.mjs tests/release-notes.test.mjs",
     "test:api": "node tests/api.test.mjs",
     "test:template": "node tests/template.test.mjs",
     "test:pomodoro": "node --test tests/pomodoro.test.mjs",

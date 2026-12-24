@@ -115,7 +115,8 @@ function preferencesFor(storage, id) {
 // IDs cannot contain a colon, so the unordered pair has one collision-free key.
 const chatPair = (first, second) => first < second ? `${first}:${second}` : `${second}:${first}`;
 const chatMessage = ({ recommendation, ...row }) => ({ ...row, read: row.read === true,
-  ...(recommendation ? { recommendation: { kind: recommendation.kind, title: recommendation.title, author: recommendation.author } } : {}) });
+  ...(recommendation ? { recommendation: { kind: recommendation.kind, title: recommendation.title, author: recommendation.author,
+    ...(recommendation.kind === 'character' ? { snapshot: recommendation.snapshot } : {}) } } : {}) });
 const validImageSize = (width, height) => width > 0 && height > 0 && width <= CHAT_IMAGE_SIDE && height <= CHAT_IMAGE_SIDE;
 
 function jpegImage(bytes) {
@@ -216,6 +217,10 @@ function chatPayload(body) {
     if (rec.kind === 'local' && typeof rec.title === 'string' && rec.title.trim() && rec.title.length <= 200 &&
         typeof rec.author === 'string' && rec.author.length <= 160) {
       return { id: body.id, recommendation: { kind: 'local', title: rec.title.trim(), author: rec.author.trim() } };
+    }
+    if (rec.kind === 'character' && typeof rec.title === 'string' && rec.title.trim() && rec.title.length <= 120 &&
+        typeof rec.snapshot === 'object' && rec.snapshot && JSON.stringify(rec.snapshot).length <= 20_000) {
+      return { id: body.id, recommendation: { kind: 'character', title: rec.title.trim(), snapshot: rec.snapshot } };
     }
     return null;
   }

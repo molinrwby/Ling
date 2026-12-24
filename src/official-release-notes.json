@@ -2,6 +2,54 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.3",
+      "status": "published",
+      "publishedAt": "2026-12-24T18:58:16.668Z",
+      "title": "人物设定册交互完善",
+      "changes": [
+        {
+          "title": "点击人名打开人物卡",
+          "description": "已关联的人名现在可以在编辑器正文中直接点击打开人物卡。"
+        },
+        {
+          "title": "好友选择器",
+          "description": "发送人物卡时可以选择具体好友，不再默认发送给第一位好友。"
+        }
+      ]
+    },
+    {
+      "version": "0.3.2",
+      "status": "published",
+      "publishedAt": "2026-12-24T18:53:51.841Z",
+      "title": "人物设定册模板和好友分享完善",
+      "changes": [
+        {
+          "title": "模板管理",
+          "description": "人物设定册支持在界面中创建和删除自定义模板，并可编辑字段 JSON。"
+        },
+        {
+          "title": "好友分享落地",
+          "description": "收到人物卡后可以直接保存到自己的卡册。"
+        }
+      ]
+    },
+    {
+      "version": "0.3.1",
+      "status": "published",
+      "publishedAt": "2026-12-24T18:47:00.019Z",
+      "title": "人物设定册插件",
+      "changes": [
+        {
+          "title": "自定义人物卡和人物卡册",
+          "description": "新增人物设定册，支持自定义模板、字段、独立卡册和复制到当前作品。"
+        },
+        {
+          "title": "正文关联入口",
+          "description": "可以选中正文中的人名，通过编辑器浮条关联到作品人物卡。"
+        }
+      ]
+    },
+    {
       "version": "0.3.0",
       "status": "published",
       "publishedAt": "2026-12-24T18:13:04.464Z",

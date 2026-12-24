@@ -1,0 +1,16 @@
+.character-cards { color: var(--text); }
+.character-cards .cc-tabs,.character-cards .cc-row { display:flex; align-items:center; gap:8px; }
+.character-cards .cc-tabs { margin-bottom:12px; }
+.character-cards button,.character-cards input,.character-cards textarea,.character-cards select { font:inherit; color:inherit; }
+.character-cards button { border:1px solid var(--border); border-radius:8px; background:var(--surface); padding:7px 10px; cursor:pointer; }
+.character-cards button:hover,.character-cards button[aria-selected=true] { background:var(--accent-soft); color:var(--accent); }
+.character-cards input,.character-cards textarea,.character-cards select { width:100%; box-sizing:border-box; border:1px solid var(--border); border-radius:8px; background:var(--surface); padding:8px; }
+.character-cards label { display:block; margin:8px 0; font-size:12px; color:var(--text-soft); }
+.character-cards .cc-list { display:grid; gap:7px; margin-top:12px; }
+.character-cards .cc-card { border:1px solid var(--border); border-radius:10px; padding:10px; }
+.character-cards .cc-card strong { display:block; margin-bottom:5px; }
+.character-cards .cc-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+.character-cards .cc-muted { color:var(--text-soft); font-size:12px; }
+.cc-share-dialog { color:var(--text); background:var(--paper); border:1px solid var(--border); border-radius:12px; padding:18px; }
+.cc-share-dialog select { display:block; min-width:220px; margin:10px 0; padding:8px; }
+.cc-share-dialog button { margin-right:6px; padding:7px 12px; }

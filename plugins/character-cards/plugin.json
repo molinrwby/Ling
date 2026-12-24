@@ -1,0 +1,15 @@
+{
+  "id": "character-cards",
+  "name": "人物设定册",
+  "version": "0.1.0",
+  "apiVersion": 2,
+  "compat": { "minAppVersion": "0.2.5", "formatVersion": 2 },
+  "tags": ["写作效率", "灵感素材"],
+  "description": "自定义人物卡模板、人物卡册和作品角色关联。",
+  "author": "翎羽",
+  "defaultEnabled": true,
+  "accountSocial": true,
+  "server": "server.mjs",
+  "client": "client.js",
+  "styles": ["client.css"]
+}

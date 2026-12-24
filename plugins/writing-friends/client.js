@@ -777,7 +777,7 @@ function createChat({ api, signal, entry, onUnread }) {
       if (senderId !== v.me && senderId !== v.id) continue;
       const recommendation = raw.recommendation;
       const content = typeof raw.text === 'string' && raw.text.length > 0 ? { text: raw.text } : rasterUrl(raw.image) ? { image: raw.image }
-        : recommendation && ['shelf', 'manuscript', 'local'].includes(recommendation.kind) && typeof recommendation.title === 'string'
+        : recommendation && ['shelf', 'manuscript', 'local', 'character'].includes(recommendation.kind) && typeof recommendation.title === 'string'
           ? { recommendation: { kind: recommendation.kind, title: recommendation.title, author: String(recommendation.author || '') } } : null;
       if (!content) continue;
       const key = JSON.stringify([senderId, raw.id]);
@@ -983,6 +983,12 @@ function createChat({ api, signal, entry, onUnread }) {
         const card = node('div', 'wf-book-card');
         card.append(node('small', '', rec.kind === 'manuscript' ? '书稿推荐' : '电子书推荐'), node('strong', '', rec.title));
         if (rec.author) card.append(node('span', '', rec.author));
+        if (rec.kind === 'character') card.append(node('span', '', '人物设定卡片'));
+        if (rec.kind === 'character' && rec.snapshot) {
+          const save = button('保存到人物卡册', 'wf-chat-control');
+          save.onclick = () => window.dispatchEvent(new CustomEvent('ling:character-card-shared', { detail: { card: rec.snapshot } }));
+          card.append(save);
+        }
         if (rec.kind !== 'local') {
           const open = button('打开阅读', 'wf-chat-control');
           open.onclick = () => void readRecommendation(v, message, open);
