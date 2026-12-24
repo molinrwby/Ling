@@ -2,92 +2,126 @@ function el(tag, className, text) { const n = document.createElement(tag); if (c
 function stateOf(ctx) { try { return ctx.app.getState() || {}; } catch { return {}; } }
 
 export function activate(ctx) {
-  let currentEditor = null;
-  let selectedText = '';
   let panel = null;
-  let bubble = null;
-  let pinned = false;
-  let hoverTimer = 0;
+  let selectedText = '';
+  let selectionEditor = null;
+  let selectionChapter = null;
   let state = { selectedSource: 'personal', canUseShared: false, canUsePersonal: false, roomPresetName: '' };
   let lastResult = '';
+  let busy = false;
+  let draftPrompt = '';
   const conversation = [];
-  const positionKey = `ling.ai-writing-assistant.position:${stateOf(ctx).userId || 'local'}`;
-  let dragging = false;
-  let moved = false;
-  let dragStart = null;
-
-  const dock = el('section', 'aiw-dock');
-  dock.setAttribute('aria-label', 'AI 写作台');
-  bubble = el('button', 'aiw-bubble', '✦');
-  bubble.type = 'button'; bubble.title = 'AI 写作台'; bubble.setAttribute('aria-expanded', 'false');
-  panel = el('div', 'aiw-panel'); panel.hidden = true;
-  dock.append(bubble, panel); document.body.append(dock);
-
-  function clampPosition(left, top) {
-    const size = bubble.getBoundingClientRect();
-    return { left: Math.max(8, Math.min(window.innerWidth - size.width - 8, left)), top: Math.max(8, Math.min(window.innerHeight - size.height - 8, top)) };
-  }
-  function applyPosition(position, save = false) {
-    const next = clampPosition(Number(position?.left), Number(position?.top));
-    if (!Number.isFinite(next.left) || !Number.isFinite(next.top)) return;
-    dock.style.left = `${next.left}px`; dock.style.top = `${next.top}px`; dock.style.right = 'auto'; dock.style.bottom = 'auto';
-    if (save) try { localStorage.setItem(positionKey, JSON.stringify(next)); } catch { /* optional preference */ }
-  }
-  function snapToEdge(save = true) {
-    const rect = dock.getBoundingClientRect();
-    const size = bubble.getBoundingClientRect();
-    const maxLeft = Math.max(8, window.innerWidth - size.width - 8);
-    const maxTop = Math.max(8, window.innerHeight - size.height - 8);
-    const edge = rect.left + size.width / 2 < window.innerWidth / 2 ? 'left' : 'right';
-    const left = edge === 'left' ? 8 : maxLeft;
-    const top = Math.max(8, Math.min(maxTop, rect.top));
-    dock.classList.remove('aiw-dragging');
-    dock.dataset.edge = edge;
-    dock.classList.remove('aiw-revealed');
-    applyPosition({ left, top }, save);
-  }
-  function resetPosition() {
-    dock.style.left = ''; dock.style.top = ''; dock.style.right = ''; dock.style.bottom = '';
-    try { localStorage.removeItem(positionKey); } catch { /* optional preference */ }
-  }
-  try { const saved = JSON.parse(localStorage.getItem(positionKey) || 'null'); if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) { dock.dataset.edge = saved.left + bubble.getBoundingClientRect().width / 2 < window.innerWidth / 2 ? 'left' : 'right'; applyPosition(saved); } } catch { /* optional preference */ }
 
   function notify(message, type) { ctx.app.notify(message, type ? { type } : undefined); }
   function render() {
+    if (!panel) return;
     panel.replaceChildren();
-    const head = el('div', 'aiw-head'); head.append(el('strong', '', 'AI 写作台'));
-    const close = el('button', 'aiw-icon', '收起'); close.type = 'button'; close.onclick = () => { pinned = false; closePanel(); }; head.append(close);
-    panel.append(head);
-    const row = el('div', 'aiw-row');
-    const source = document.createElement('select'); source.className = 'aiw-select'; source.setAttribute('aria-label', '模型来源');
-    [['personal','个人 API'],['room','书房共享 API']].forEach(([v,t]) => { const o = el('option','',t); o.value=v; source.append(o); });
-    source.value = state.selectedSource; source.disabled = state.selectedSource === 'room' && !state.canUseShared && !state.canUsePersonal;
-    row.append(source); panel.append(row);
-    const chat = el('div','aiw-chat'); conversation.forEach(item=>{ const msg=el('div',`aiw-message aiw-${item.role}`,item.text); chat.append(msg); }); if (conversation.length) panel.append(chat);
-    const task = document.createElement('textarea'); task.className='aiw-input'; task.rows=3; task.maxLength=12000; task.placeholder='告诉 AI 你想怎么处理，不限固定指令……'; task.setAttribute('aria-label','写作任务'); panel.append(task);
-    const actions = el('div','aiw-actions'); const attach=el('button','aiw-chip',selectedText?'已带入选区':'带入当前选区'); attach.type='button'; attach.onclick=()=>{ if(!selectedText) return notify('请先在正文中选择一段文字。','error'); task.value=`请根据以下选区处理：\n${selectedText}\n\n`; task.focus(); }; actions.append(attach); panel.append(actions);
-    const run=el('button','aiw-primary','发送消息'); run.type='button'; run.onclick=()=>generate(task.value, source.value); panel.append(run);
-    const result=el('div','aiw-result'); result.hidden=!lastResult; result.textContent=lastResult; panel.append(result);
-    if (lastResult) { const foot=el('div','aiw-actions'); const insert=el('button','aiw-secondary','插入正文'); insert.type='button'; insert.onclick=()=>{ if (currentEditor?.insertText) { currentEditor.insertText(lastResult); notify('已插入正文。'); } else notify('请先在章节编辑器中打开写作台。','error'); }; const replace=el('button','aiw-secondary','替换选区'); replace.type='button'; replace.onclick=()=>{ if (currentEditor?.replaceSelection) { currentEditor.replaceSelection(lastResult); notify('已替换选区。'); } else notify('当前没有可替换的选区。','error'); }; foot.append(insert,replace); panel.append(foot); }
-    source.onchange=()=>{ state.selectedSource=source.value; };
+    const source = el('select', 'aiw-select');
+    source.setAttribute('aria-label', '模型来源');
+    for (const [value, label] of [['personal', '个人 API'], ['room', '书房共享 API']]) {
+      const option = el('option', '', label);
+      option.value = value;
+      source.append(option);
+    }
+    source.value = state.selectedSource;
+    source.onchange = () => { state.selectedSource = source.value; };
+    panel.append(source);
+    const chat = el('div', 'aiw-chat');
+    for (const item of conversation) chat.append(el('div', 'aiw-message aiw-' + item.role, item.text));
+    if (conversation.length) panel.append(chat);
+    const task = el('textarea', 'aiw-input');
+    task.rows = 3;
+    task.maxLength = 12000;
+    task.placeholder = '写下你的任务，例如调整语气或续写一段';
+    task.value = draftPrompt;
+    task.oninput = () => { draftPrompt = task.value; };
+    task.setAttribute('aria-label', '写作任务');
+    panel.append(task);
+    if (selectedText && selectionChapter === stateOf(ctx).activeChapterId) {
+      const attach = el('button', 'aiw-chip', '带入选中文字');
+      attach.type = 'button';
+      attach.onclick = () => {
+        draftPrompt = task.value = '请根据以下选区处理：\n' + selectedText.slice(0, 11000) + '\n\n';
+        task.focus();
+      };
+      panel.append(attach);
+    }
+    const run = el('button', 'aiw-primary', busy ? '思考中…' : '发送消息');
+    run.type = 'button';
+    run.disabled = busy;
+    run.onclick = () => void generate(task.value, source.value);
+    panel.append(run);
+    if (!lastResult) return;
+    const actions = el('div', 'aiw-actions');
+    const current = stateOf(ctx);
+    if (current.activeChapterId && current.access?.canWrite !== false) {
+      const insert = el('button', 'aiw-secondary', '插入正文');
+      insert.type = 'button';
+      insert.onclick = () => {
+        if (ctx.app.insertText(lastResult)) notify('已插入正文。');
+        else notify('当前章节无法写入。', 'error');
+      };
+      actions.append(insert);
+    }
+    if (selectionEditor && selectedText && selectionChapter === current.activeChapterId && current.access?.canWrite !== false) {
+      const replace = el('button', 'aiw-secondary', '替换选区');
+      replace.type = 'button';
+      replace.onclick = () => {
+        if (selectionChapter !== stateOf(ctx).activeChapterId || ctx.app.getEditorSelectionText?.() !== selectedText) {
+          notify('选中文字已改变，请重新选择。', 'error');
+          return;
+        }
+        if (selectionEditor.replaceSelection(lastResult)) notify('已替换选区。');
+        else notify('当前章节无法写入。', 'error');
+      };
+      actions.append(replace);
+    }
+    if (actions.childElementCount) panel.append(actions);
   }
-  async function refreshState() { try { state = { ...state, ...(await ctx.api.get('/state')) }; } catch {} }
-  async function generate(prompt, source) { if (!prompt.trim()) return notify('请输入写作任务。','error'); const button=panel.querySelector('.aiw-primary'); if(button){button.disabled=true;button.textContent='思考中…';} conversation.push({role:'user',text:prompt.trim()}); try { const result=await ctx.api.post('/generate',{source,prompt,bookId:stateOf(ctx).activeBookId}); lastResult=result.text || ''; conversation.push({role:'assistant',text:lastResult}); render(); } catch(e) { conversation.push({role:'assistant',text:e.message || '生成失败。'}); render(); } }
-  function openPanel(fix=false) { pinned = fix || pinned; clearTimeout(hoverTimer); panel.hidden=false; bubble.setAttribute('aria-expanded','true'); dock.classList.add('aiw-open','aiw-revealed'); render(); if (fix) panel.querySelector('.aiw-input')?.focus(); }
-  function closePanel() { if (pinned) return; panel.hidden=true; bubble.setAttribute('aria-expanded','false'); dock.classList.remove('aiw-open'); if (!dragging) dock.classList.remove('aiw-revealed'); }
-  bubble.addEventListener('pointerdown', event => { if (event.button !== 0) return; dragging = true; moved = false; dock.classList.add('aiw-dragging'); const rect = dock.getBoundingClientRect(); dragStart = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top }; bubble.setPointerCapture?.(event.pointerId); event.preventDefault(); });
-  bubble.addEventListener('pointermove', event => { if (!dragging || !dragStart || event.pointerId !== dragStart.pointerId) return; const dx = event.clientX - dragStart.x, dy = event.clientY - dragStart.y; if (Math.abs(dx) + Math.abs(dy) < 4) return; moved = true; applyPosition({ left: dragStart.left + dx, top: dragStart.top + dy }); event.preventDefault(); });
-  bubble.addEventListener('pointerup', event => { if (!dragging || !dragStart || event.pointerId !== dragStart.pointerId) return; dragging = false; if (moved) snapToEdge(true); dock.classList.remove('aiw-dragging'); dragStart = null; bubble.releasePointerCapture?.(event.pointerId); event.preventDefault(); });
-  bubble.addEventListener('pointercancel', () => { dragging = false; dragStart = null; dock.classList.remove('aiw-dragging'); });
-  bubble.addEventListener('mouseenter',()=>{ dock.classList.add('aiw-revealed'); openPanel(false); }); bubble.addEventListener('focus',()=>{ dock.classList.add('aiw-revealed'); openPanel(true); }); bubble.addEventListener('click',event=>{ if (!moved) openPanel(true); moved = false; }); bubble.addEventListener('dblclick', () => { resetPosition(); dock.removeAttribute('data-edge'); dock.classList.add('aiw-revealed'); notify('已恢复 AI 气泡默认位置。'); });
-  dock.addEventListener('mouseleave',()=>{ if(!pinned) hoverTimer=setTimeout(closePanel,230); }); dock.addEventListener('mouseenter',()=>{ clearTimeout(hoverTimer); dock.classList.add('aiw-revealed'); });
-  const onResize = () => { if (dock.style.left) applyPosition({ left: dock.getBoundingClientRect().left, top: dock.getBoundingClientRect().top }, true); };
-  window.addEventListener('resize', onResize);
-  const onKeydown = event=>{ if(event.key==='Escape' && !event.isComposing && !panel.hidden){ pinned=false; closePanel(); bubble.focus(); } };
-  document.addEventListener('keydown', onKeydown);
+  async function refreshState() {
+    try { state = { ...state, ...(await ctx.api.get('/state')) }; } catch { /* model selection remains available */ }
+  }
+  async function generate(prompt, source) {
+    if (!prompt.trim()) return notify('请输入写作任务。', 'error');
+    if (busy) return;
+    busy = true;
+    draftPrompt = '';
+    lastResult = '';
+    conversation.push({ role: 'user', text: prompt.trim() });
+    render();
+    try {
+      const result = await ctx.api.post('/generate', { source, prompt, bookId: stateOf(ctx).activeBookId });
+      lastResult = result.text || '';
+      conversation.push({ role: 'assistant', text: lastResult });
+    } catch (error) {
+      conversation.push({ role: 'assistant', text: error.message || '生成失败。' });
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+  function mount(root) {
+    const content = el('div', 'aiw-panel');
+    root.append(content);
+    panel = content;
+    render();
+    return () => { if (panel === content) panel = null; };
+  }
+  function open(text = '', editor = null) {
+    selectedText = text;
+    selectionEditor = editor;
+    selectionChapter = stateOf(ctx).activeChapterId;
+    ctx.ui.openPanel('writing');
+    render();
+    panel?.querySelector('.aiw-input')?.focus();
+  }
 
-  ctx.ui.addEditorMenu({ id:'aiw-selection', label:'AI 写作台', title:'用 AI 处理选中文字', docTypes:['plain','markdown','rich'], allowReadOnly:true, run({ text, editor }) { selectedText=text || ''; currentEditor=editor; openPanel(true); } });
-  ctx.ui.addEditorAction({ id:'aiw-open', label:'AI 写作', title:'打开 AI 写作台', allowReadOnly:true, run({ editor }) { currentEditor=editor; openPanel(true); } });
+  ctx.ui.addPanel({ id: 'writing', title: 'AI 写作台', description: '起草、续写或处理选中文字。', icon: '✦', inspectorId: 'writing', mount });
+  ctx.ui.addInspectorPanel?.({ id: 'writing', title: 'AI 写作台', icon: '✦', mount });
+  ctx.ui.addCommand?.({ id: 'open', title: '打开 AI 写作台', hint: '起草、续写或处理选中文字', keywords: ['AI', '写作辅助', '润色', '续写'], run: () => open() });
+  ctx.ui.addEditorMenu({ id: 'aiw-selection', label: '用 AI 处理', title: '用 AI 处理选中文字', docTypes: ['plain', 'markdown', 'rich'], allowReadOnly: true,
+    run({ text, editor }) { open(text || '', editor); }
+  });
   ctx.ui.addSettingsPage({ id:'main', title:'AI 写作台设置', render(root) {
     root.replaceChildren();
     const note = el('p','aiw-settings-note','密钥只写入服务端，不会回填显示。书房共享配置仅书房主人可保存。'); root.append(note);
@@ -113,5 +147,5 @@ export function activate(ctx) {
     sharedForm.onsubmit=async event=>{ event.preventDefault(); if(!roomId) return notify('请先打开一本书，再配置当前书房共享模型。','error'); sharedSave.disabled=true; try { const parsed=preset.value.trim()?JSON.parse(preset.value):undefined; await ctx.api.patch('/bookroom-config',{bookId:roomId,endpoint:sharedEndpoint.value,model:sharedModel.value,allowMembersUseShared:allowInput.checked,preset:parsed}); notify('共享模型设置已保存。'); await refreshState(); } catch(error) { notify(error.message||'共享模型保存失败，请检查预设 JSON。','error'); } finally { sharedSave.disabled=false; } };
   } });
   refreshState();
-  return () => { clearTimeout(hoverTimer); document.removeEventListener('keydown', onKeydown); window.removeEventListener('resize', onResize); dock.remove(); };
+  return () => { panel = null; };
 }

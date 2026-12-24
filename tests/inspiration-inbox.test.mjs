@@ -7,15 +7,16 @@ import { fileURLToPath } from 'node:url';
 import { createApplication } from '../src/application.mjs';
 import { activate } from '../plugins/inspiration-inbox/server.mjs';
 
-const createdAt = '2025-01-01T00:00:00.000Z';
-const legacy = { id: 'old-id', text: '旧灵感', createdAt };
+const legacy = { id: 'old-id', text: '旧灵感', createdAt: '2025-01-01T00:00:00.000Z' };
 
-test('灵感保存和修改校验字段，并在单次写入内迁移原有条目', async () => {
+test('灵感箱按书籍读写，验证文字与容量并保留原有条目', async () => {
   const routes = new Map();
+  const subscriptions = new Map();
   let inbox = { oldBook: [legacy], fullBook: Array.from({ length: 10 }, (_, i) => ({ ...legacy, id: `full-${i}` })) };
   let writes = 0;
   activate({
     route: (method, url, handler) => routes.set(`${method} ${url}`, handler),
+    on: (event, handler) => subscriptions.set(event, handler),
     settings: { get: () => 10 },
     storage: {
       get: () => structuredClone(inbox),
@@ -26,69 +27,62 @@ test('灵感保存和修改校验字段，并在单次写入内迁移原有条�
       }
     }
   });
-  const bookList = [{ id: 'oldBook', title: '旧书' }, { id: 'newBook', title: '新书' }, { id: 'fullBook', title: '已满' }];
-  const core = { getLibrary: async () => ({ books: bookList }) };
   async function call(route, options) {
     const res = { statusCode: 200 };
-    const data = await routes.get(route)({ res, core, ...options });
+    const data = await routes.get(route)({ res, ...options });
     return { status: res.statusCode, data };
   }
-  const patch = (body, itemId = legacy.id) => call('PATCH /items/:itemId', { body, params: { itemId } });
+  const list = (bookId) => call('GET /items', { query: { bookId } });
+  const post = (body) => call('POST /items', { body });
+  const remove = (bookId, itemId) => call('DELETE /items/:bookId/:itemId', { params: { bookId, itemId } });
 
-  const listed = await call('GET /items');
-  assert.deepEqual(listed.data.items[0], {
-    ...legacy, title: '', tags: [], updatedAt: createdAt, bookId: 'oldBook', bookTitle: '旧书', bookUnavailable: false
-  });
-  assert.deepEqual(listed.data.books, bookList);
-  assert.deepEqual((await call('GET /items', { query: { bookId: 'oldBook' } })).data, { items: [legacy] });
-  assert.equal(writes, 0, '读取旧数据不触发迁移');
+  assert.equal((await list()).status, 400, '读取必须指定书籍');
+  assert.deepEqual(await list('oldBook'), { status: 200, data: { items: [legacy] } });
+  assert.deepEqual(await list('newBook'), { status: 200, data: { items: [] } });
+  assert.equal(writes, 0, '读取旧数据不写入存储');
 
   for (const body of [
-    { bookId: [] }, { bookId: ':personal' }, { title: 24 }, { text: '\r\n ' },
-    { text: '😀'.repeat(2001) }, { tags: '人物' }, { tags: [null] },
-    { tags: Array.from({ length: 9 }, (_, i) => `${i}`) }, { tags: ['😀'.repeat(25)] }
+    { text: '缺少书籍' }, { bookId: [], text: '无效书籍' }, { bookId: ':personal', text: '无效书籍' },
+    { bookId: 'oldBook', text: 24 }, { bookId: 'oldBook', text: '\r\n ' },
+    { bookId: 'oldBook', text: '😀'.repeat(501) }
   ]) {
-    const denied = await patch(body);
-    assert.equal(denied.status, 400, JSON.stringify(body).slice(0, 60));
+    const denied = await post(body);
+    assert.equal(denied.status, 400);
     assert.equal(denied.data.error.code, 'VALIDATION_ERROR');
   }
-  assert.equal((await patch({ bookId: 'missing', text: '不要写入' })).data.error.code, 'BOOK_UNAVAILABLE');
-  assert.equal((await patch({ bookId: 'fullBook', title: '不要写入' })).data.error.code, 'INBOX_FULL');
-  assert.equal((await patch({ text: '不要写入' }, 'missing-item')).status, 404);
+  const full = await post({ bookId: 'fullBook', text: '不要写入' });
+  assert.equal(full.status, 400);
+  assert.equal(full.data.error.code, 'INBOX_FULL');
+  assert.equal((await remove('newBook', legacy.id)).status, 404);
   assert.deepEqual(inbox.oldBook, [legacy]);
-  assert.equal(writes, 0, '失败的修改保持两端原状');
+  assert.equal(writes, 0, '无效请求不触碰任何书籍的灵感数据');
 
-  const text = '😀'.repeat(2000);
-  const tags = ['人物', '😀'.repeat(24)];
-  const moved = await patch({ title: ' 标题 ', text, tags: [' 人物 ', '', '人物', tags[1]], bookId: 'newBook' });
-  assert.equal(moved.status, 200);
-  const updatedAt = moved.data.item.updatedAt;
-  assert.ok(updatedAt > createdAt);
-  assert.deepEqual(moved.data.item, {
-    id: legacy.id, title: '标题', text, tags, createdAt, updatedAt, bookId: 'newBook', bookTitle: '新书', bookUnavailable: false
-  });
-  assert.equal(writes, 1);
-  assert.equal(Object.hasOwn(inbox, 'oldBook'), false);
-  assert.equal(inbox.newBook.length, 1);
+  const maxLength = '😀'.repeat(500);
+  const saved = await post({ bookId: 'oldBook', text: maxLength });
+  assert.equal(saved.status, 201);
+  assert.equal(saved.data.item.text, maxLength);
+  assert.ok(saved.data.item.id);
+  assert.ok(Number.isFinite(Date.parse(saved.data.item.createdAt)));
+  assert.deepEqual(saved.data.items, [saved.data.item, legacy]);
+  assert.deepEqual(inbox.oldBook, [saved.data.item, legacy], '一次写入追加新条目并完整保留原条目');
   assert.equal(inbox.fullBook.length, 10);
+  assert.equal(writes, 1);
 
-  assert.equal((await patch({ title: '满组仍可编辑' }, 'full-0')).status, 200);
-  const cleared = await patch({ title: '', tags: [], bookId: null });
-  assert.equal(cleared.data.item.id, legacy.id);
-  assert.equal(cleared.data.item.text, text);
-  assert.equal(cleared.data.item.bookId, null);
-  assert.equal(cleared.data.item.title, '');
-  assert.deepEqual(cleared.data.item.tags, []);
+  const multiline = await post({ bookId: 'newBook', text: ' 第一行\r\n第二行 ' });
+  assert.equal(multiline.status, 201);
+  assert.equal(multiline.data.item.text, '第一行\n第二行');
+  assert.equal((await remove('oldBook', saved.data.item.id)).status, 200);
+  assert.deepEqual((await list('oldBook')).data.items, [legacy]);
+  assert.deepEqual((await list('newBook')).data.items, [multiline.data.item]);
 
-  const posted = await call('POST /items', { body: { text: ' 第一行\r\n第二行 ', bookId: 'newBook' } });
-  assert.equal(posted.status, 201);
-  assert.equal(posted.data.item.text, '第一行\n第二行');
-  assert.equal(posted.data.item.bookTitle, '新书');
-  assert.equal(posted.data.item.updatedAt, posted.data.item.createdAt);
-  assert.equal(posted.data.items[0].id, posted.data.item.id);
+  assert.equal(subscriptions.has('book.deleted'), false, '移入回收站不会清除灵感');
+  await subscriptions.get('book.purged')({ bookId: 'oldBook' });
+  assert.deepEqual((await list('oldBook')).data.items, []);
+  assert.deepEqual((await list('newBook')).data.items, [multiline.data.item]);
+  assert.equal(inbox.fullBook.length, 10);
 });
 
-test('真实插件宿主：灵感按用户隔离，失去书籍权限后可编辑或重新关联', { timeout: 20000 }, async (t) => {
+test('真实插件宿主：灵感按用户隔离，撤销与恢复书籍访问后仍保护原条目', { timeout: 20000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ling-inspiration-inbox-'));
   let app;
   t.after(async () => {
@@ -133,34 +127,22 @@ test('真实插件宿主：灵感按用户隔离，失去书籍权限后可编�
   assert.equal((await addMember()).status, 201);
 
   const endpoint = '/api/ext/inspiration-inbox/items';
-  const posted = await asMember('POST', endpoint, { title: '私有标题', text: '私有内容', tags: ['人物'], bookId });
+  const list = `${endpoint}?bookId=${bookId}`;
+  const posted = await asMember('POST', endpoint, { text: '私有内容', bookId });
   assert.equal(posted.status, 201);
-  const itemPath = `${endpoint}/${posted.data.item.id}`;
-  assert.equal((await asOwner('PATCH', itemPath, { title: '不可修改' })).status, 404);
+  const itemPath = `${endpoint}/${bookId}/${posted.data.item.id}`;
   assert.equal((await asOwner('DELETE', itemPath)).status, 404);
-  assert.deepEqual((await asOwner('GET', endpoint)).data.items, []);
-  assert.equal((await removeMember()).status, 200);
+  assert.deepEqual((await asOwner('GET', list)).data.items, [], '书主看不到该书成员的私人灵感');
+  assert.deepEqual((await asMember('GET', list)).data.items, [posted.data.item]);
+  assert.equal((await asOwner('GET', endpoint)).status, 400);
 
-  const inaccessible = (await asMember('GET', endpoint)).data;
-  assert.deepEqual(inaccessible.books, []);
-  assert.deepEqual(inaccessible.items, [{ ...posted.data.item, bookId: null, bookTitle: null, bookUnavailable: true }]);
-  assert.equal((await asMember('GET', `${endpoint}?bookId=${bookId}`)).status, 403);
-  assert.equal((await asMember('PATCH', itemPath, { bookId, title: '不可重新关联' })).status, 403);
-  const edited = await asMember('PATCH', itemPath, { text: '已编辑且保留原关联' });
-  assert.equal(edited.status, 200);
-  assert.equal(edited.data.item.bookUnavailable, true);
-  assert.equal(edited.data.item.title, '私有标题');
+  assert.equal((await removeMember()).status, 200);
+  assert.equal((await asMember('GET', list)).status, 403);
+  assert.equal((await asMember('POST', endpoint, { text: '禁止写入', bookId })).status, 403);
+  assert.equal((await asMember('DELETE', itemPath)).status, 403);
 
   assert.equal((await addMember()).status, 201);
-  const restored = (await asMember('GET', endpoint)).data.items[0];
-  assert.equal(restored.bookId, bookId);
-  assert.equal(restored.text, '已编辑且保留原关联');
-  assert.equal(restored.createdAt, posted.data.item.createdAt);
-  assert.equal((await removeMember()).status, 200);
-  const unbound = await asMember('PATCH', itemPath, { bookId: null });
-  assert.equal(unbound.status, 200);
-  assert.equal(unbound.data.item.bookUnavailable, false);
-  assert.equal(unbound.data.item.bookId, null);
+  assert.deepEqual((await asMember('GET', list)).data.items, [posted.data.item], '恢复访问后读回原始灵感');
   assert.equal((await asMember('DELETE', itemPath)).status, 200);
-  assert.deepEqual((await asMember('GET', endpoint)).data, { items: [], books: [] });
+  assert.deepEqual((await asMember('GET', list)).data.items, []);
 });

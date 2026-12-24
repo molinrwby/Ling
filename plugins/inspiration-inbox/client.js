@@ -30,22 +30,13 @@ function make(tagName, className, text) {
 
 export function activate(ctx) {
   let panelRoot = null;
-  let statusRoot = null;
+  const drafts = new Map();
   let bookId = null;
   let bookTitle = '';
   let items = [];
   let loadedBookId = null;
   let loadToken = 0;
   let submitting = false;
-
-  function renderStatus() {
-    if (!statusRoot) return;
-    statusRoot.replaceChildren();
-    if (!bookId) return;
-    const label = make('span', 'inbox-status', `灵感 ${items.length}`);
-    label.title = `《${bookTitle}》的灵感收集箱`;
-    statusRoot.append(label);
-  }
 
   function renderPanel() {
     if (!panelRoot) return;
@@ -57,6 +48,8 @@ export function activate(ctx) {
     input.className = 'inbox-input';
     input.rows = 3;
     input.maxLength = 500;
+    input.value = drafts.get(bookId) || '';
+    input.oninput = () => drafts.set(bookId, input.value);
     input.disabled = !bookId;
     input.placeholder = bookId ? '把此刻想到的句子、设定或片段记在这里……' : '先打开一本书，再把灵感放进来。';
     input.setAttribute('aria-label', '灵感内容');
@@ -99,7 +92,6 @@ export function activate(ctx) {
   }
 
   function renderAll() {
-    renderStatus();
     renderPanel();
   }
 
@@ -124,7 +116,6 @@ export function activate(ctx) {
     if (nextBookId === bookId) {
       if (nextTitle !== bookTitle) {
         bookTitle = nextTitle;
-        renderStatus();
         const footnote = panelRoot && panelRoot.querySelector('.inbox-footnote');
         if (footnote) footnote.textContent = `当前书籍：《${bookTitle}》 · 共 ${items.length} 条`;
       }
@@ -178,6 +169,7 @@ export function activate(ctx) {
     }
     try {
       const result = await ctx.api.post('/items', { bookId: targetBookId, text });
+      if (drafts.get(targetBookId)?.trim() === text) drafts.delete(targetBookId);
       if (bookId === targetBookId) {
         items = Array.isArray(result && result.items) ? result.items : [];
         submitting = false;
@@ -225,28 +217,7 @@ export function activate(ctx) {
     }
   }
 
-  ctx.ui.addHeaderAction({
-    id: 'open-inbox',
-    label: '灵感箱',
-    icon: '✦',
-    title: '打开灵感收集箱',
-    onClick() {
-      ctx.ui.openPanel('inbox');
-    }
-  });
-
-  ctx.ui.addStatusItem({
-    id: 'count',
-    render(root) {
-      statusRoot = root;
-      renderStatus();
-      return () => {
-        if (statusRoot === root) statusRoot = null;
-      };
-    }
-  });
-
-  ctx.ui.addPanel({
+  const inbox = {
     id: 'inbox',
     title: '灵感收集箱',
     description: '把随时想到的句子、设定和片段收进当前书籍，写不下去时再翻出来。',
@@ -262,7 +233,9 @@ export function activate(ctx) {
         if (panelRoot === root) panelRoot = null;
       };
     }
-  });
+  };
+  ctx.ui.addPanel({ ...inbox, inspectorId: 'inbox' });
+  ctx.ui.addInspectorPanel?.(inbox);
 
   ctx.ui.addCommand({
     id: 'open-inbox',
@@ -274,13 +247,21 @@ export function activate(ctx) {
     }
   });
 
-  ctx.ui.addEditorAction({
-    id: 'open-inbox',
-    label: '收灵感',
-    title: '打开灵感收集箱（只读成员也可查看）',
+  ctx.ui.addEditorMenu?.({
+    id: 'collect-selection',
+    label: '收为灵感',
+    title: '将选中的文字带入灵感收集箱',
     allowReadOnly: true,
-    run() {
+    run({ text }) {
+      const activeBookId = ctx.app.getState().activeBookId;
+      if (!activeBookId || !text) return;
+      const proposed = Array.from(text).slice(0, 500).join('');
+      const draft = drafts.get(activeBookId);
+      if (!draft || draft === proposed) drafts.set(activeBookId, proposed);
+      else ctx.app.notify('灵感箱里已有未保存的文字，请先保存或清空。', { type: 'info' });
       ctx.ui.openPanel('inbox');
+      renderPanel();
+      panelRoot?.querySelector('.inbox-input')?.focus();
     }
   });
 
@@ -288,6 +269,6 @@ export function activate(ctx) {
     void syncFromState();
   });
 
-  // 插件启用时如果当前已经打开了书，先把这本书已有的灵感取回来供状态栏显示。
+  // 首次打开作品时准备当前书籍的灵感。
   void syncFromState();
 }

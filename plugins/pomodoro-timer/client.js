@@ -142,7 +142,6 @@ function template() {
 }
 
 export function activate(ctx) {
-  const pluginId = ctx.plugin.id;
   const tabId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const prefs = readPrefs();
   const supportsNotify = typeof window !== 'undefined' && 'Notification' in window;
@@ -167,9 +166,7 @@ export function activate(ctx) {
 
   let statusRoot = null;
   let statusTextEl = null;
-  let statusHidden = true;
   let lastStatusText = '';
-  let headerButton = null;
 
   let panelRoot = null;
   let els = null;
@@ -552,25 +549,9 @@ export function activate(ctx) {
     statusRoot.dataset.phase = state.timer.phase;
     statusRoot.dataset.status = state.timer.status;
     statusRoot.title = state.timer.status === 'paused'
-      ? '番茄钟已暂停，打开「扩展」继续'
-      : '番茄钟正在计时，打开「扩展」查看';
-  }
-
-  function syncHeader() {
-    if (!headerButton) {
-      headerButton = document.querySelector(`[data-plugin-action="${pluginId}:toggle"]`);
-    }
-    if (!headerButton || !state) return;
-    const timer = state.timer;
-    const label = PHASE_LABEL[timer.phase] || '专注';
-    let title = '番茄钟：开始或暂停计时';
-    if (timer.status === 'running') title = `番茄钟：${label}中，点击暂停`;
-    else if (timer.status === 'paused') title = `番茄钟：${label}已暂停，点击继续`;
-    else title = `番茄钟：开始${label}`;
-    headerButton.title = title;
-    headerButton.setAttribute('aria-label', title);
-    headerButton.dataset.pomodoroPhase = timer.phase;
-    headerButton.dataset.pomodoroStatus = timer.status;
+      ? '点击继续番茄钟'
+      : '点击暂停番茄钟';
+    statusTextEl.setAttribute('aria-label', statusRoot.title);
   }
 
   function statsHtml(today, days) {
@@ -706,7 +687,6 @@ export function activate(ctx) {
   function syncState() {
     syncClock();
     if (panelRoot) syncPanel();
-    syncHeader();
   }
 
   // ---- 面板事件 ----------------------------------------------------------
@@ -877,28 +857,17 @@ export function activate(ctx) {
 
   // ---- 宿主槽位 ----------------------------------------------------------
 
-  ctx.ui.addHeaderAction({
-    id: 'toggle',
-    label: '番茄钟',
-    icon: '◷',
-    title: '番茄钟：开始或暂停计时',
-    onClick: async () => {
-      ensureAudio();
-      await toggleTimer();
-      if (!state) notify(loadError || '番茄钟暂时还没有准备好。', { type: 'error' });
-    }
-  });
-
   ctx.ui.addStatusItem({
     id: 'countdown',
     render(root) {
       statusRoot = root;
       root.classList.add('pomo-status');
-      root.innerHTML = '<span data-pomo-status-text></span>';
+      root.innerHTML = '<button type="button" class="plugin-status-control" data-pomo-status-text></button>';
       statusTextEl = root.querySelector('[data-pomo-status-text]');
-      statusHidden = true;
+      statusTextEl.onclick = () => { ensureAudio(); void toggleTimer(); };
       lastStatusText = '';
       root.hidden = true;
+      syncStatus();
       return () => {
         root.classList.remove('pomo-status');
         root.hidden = true;
@@ -947,9 +916,6 @@ export function activate(ctx) {
       if (state && state.timer.status !== 'idle') await performAction('reset');
     }
   });
-
-  const offState = ctx.on('state:changed', () => syncHeader());
-  if (typeof offState === 'function') cleanups.push(offState);
 
   if (typeof BroadcastChannel === 'function') {
     try {

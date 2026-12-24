@@ -168,11 +168,14 @@ test('番茄钟：开始、暂停、继续与重置走同一条状态机', () =>
   assert.equal(pauseAfterDue.completed.phase, 'focus');
   assert.equal(pauseAfterDue.completed.nextPhase, 'short');
   assert.equal(pauseAfterDue.state.timer.phase, 'short');
-  assert.equal(pauseAfterDue.state.timer.status, 'paused');
+  assert.equal(pauseAfterDue.state.timer.status, 'idle', '到点暂停不能暂停尚未开始的休息');
+  assert.equal(pauseAfterDue.state.timer.remainingMs, 5 * MIN);
+  assert.equal(pauseAfterDue.state.timer.endsAt, null);
+  assert.equal(pauseAfterDue.state.timer.runId, null);
   assert.equal(pauseAfterDue.state.days['2026-12-16'].focusSessions, 1);
 });
 
-test('番茄钟：四个专注完成一个循环，休息结算不增加专注次数', () => {
+test('番茄钟：手动开始每一段，四个专注完成一个循环且休息不增加专注次数', () => {
   let state = applyAction(createInitialState(), { action: 'start' }, T0).state;
   let cursor = T0;
   for (let index = 1; index <= 4; index += 1) {
@@ -199,10 +202,10 @@ test('番茄钟：四个专注完成一个循环，休息结算不增加专注�
       completedAt: focusEnd,
       nextPhase: index === 4 ? 'long' : 'short'
     });
-    assert.equal(focusDone.state.timer.status, 'running');
+    assert.equal(focusDone.state.timer.status, 'idle');
     assert.equal(focusDone.state.timer.phase, index === 4 ? 'long' : 'short');
-    assert.ok(focusDone.state.timer.runId);
-    assert.notEqual(focusDone.state.timer.runId, runId);
+    assert.equal(focusDone.state.timer.endsAt, null);
+    assert.equal(focusDone.state.timer.runId, null);
     assert.equal(focusDone.state.cycleCount, index);
     assert.deepEqual(focusDone.state.days['2026-12-16'], { focusSessions: index, focusMs: index * 25 * MIN });
     const focusView = buildState(focusDone.state, focusEnd);
@@ -218,13 +221,20 @@ test('番茄钟：四个专注完成一个循环，休息结算不增加专注�
     assert.equal(duplicate.alreadyAdvanced, true);
     assert.equal(duplicate.state.revision, focusDone.state.revision);
     assert.equal(duplicate.state.days['2026-12-16'].focusSessions, index);
-    state = duplicate.state;
-
     const breakPhase = index === 4 ? 'long' : 'short';
     const breakMinutes = index === 4 ? 15 : 5;
+    const breakStart = focusEnd + 2 * MIN;
+    assert.equal(buildState(duplicate.state, breakStart).timer.remainingMs, breakMinutes * MIN, '等待开始期间不消耗休息时长');
+    const startedBreak = applyAction(duplicate.state, { action: 'start' }, breakStart);
+    assert.equal(startedBreak.error, null);
+    assert.equal(startedBreak.completed, null);
+    state = startedBreak.state;
     assert.equal(state.timer.phase, breakPhase);
+    assert.equal(state.timer.status, 'running');
     const breakRunId = state.timer.runId;
-    const breakEnd = focusEnd + breakMinutes * MIN;
+    assert.ok(breakRunId);
+    assert.notEqual(breakRunId, runId);
+    const breakEnd = breakStart + breakMinutes * MIN;
     assert.equal(state.timer.endsAt, breakEnd);
     const breakDone = applyAction(state, { action: 'finish', runId: breakRunId }, breakEnd);
     assert.equal(breakDone.error, null);
@@ -234,8 +244,9 @@ test('番茄钟：四个专注完成一个循环，休息结算不增加专注�
       completedAt: breakEnd,
       nextPhase: 'focus'
     });
-    assert.equal(breakDone.state.timer.status, 'running');
-    assert.equal(breakDone.state.timer.endsAt, breakEnd + 25 * MIN);
+    assert.equal(breakDone.state.timer.status, 'idle');
+    assert.equal(breakDone.state.timer.endsAt, null);
+    assert.equal(breakDone.state.timer.runId, null);
     assert.equal(breakDone.state.timer.phase, 'focus');
     assert.equal(breakDone.state.timer.durationMs, 25 * MIN);
     assert.equal(breakDone.state.cycleCount, index === 4 ? 0 : index);
@@ -245,11 +256,17 @@ test('番茄钟：四个专注完成一个循环，休息结算不增加专注�
     assert.equal(breakDuplicate.alreadyAdvanced, true);
     assert.equal(breakDuplicate.state.days['2026-12-16'].focusSessions, index);
     state = breakDuplicate.state;
-    cursor = breakEnd;
+    if (index < 4) {
+      cursor = breakEnd + MIN;
+      const nextFocus = applyAction(state, { action: 'start' }, cursor);
+      assert.equal(nextFocus.error, null);
+      assert.equal(nextFocus.state.timer.endsAt, cursor + 25 * MIN);
+      state = nextFocus.state;
+    }
   }
   assert.equal(state.cycleCount, 0, '长休息结束后开启新的一轮');
   assert.equal(state.timer.phase, 'focus');
-  assert.equal(state.timer.status, 'running');
+  assert.equal(state.timer.status, 'idle');
 });
 
 test('番茄钟：长时间离线不补算错过的循环，回到下一阶段待开始', () => {
@@ -318,7 +335,9 @@ test('番茄钟：跳过、切换阶段与到点瞬间跳过只推进一次', ()
   assert.equal(skippedAtDue.completed.phase, 'focus');
   assert.equal(skippedAtDue.completed.nextPhase, 'short');
   assert.equal(skippedAtDue.state.timer.phase, 'short', '到点结算后不再把刚得到的短休息顺手跳过');
-  assert.equal(skippedAtDue.state.timer.status, 'running');
+  assert.equal(skippedAtDue.state.timer.status, 'idle');
+  assert.equal(skippedAtDue.state.timer.endsAt, null);
+  assert.equal(skippedAtDue.state.timer.runId, null);
   assert.equal(skippedAtDue.state.days['2026-12-16'].focusSessions, 1);
   assert.equal(skippedAtDue.state.cycleCount, 1);
 
@@ -388,7 +407,9 @@ test('番茄钟：设置只影响下一段或空闲计时，到点错误请求�
   assert.equal(invalidAtDue.completed.phase, 'focus', '即使新设置无效，到点的专注仍先结算');
   assert.equal(invalidAtDue.completed.plannedMs, 25 * MIN);
   assert.equal(invalidAtDue.state.timer.phase, 'short');
-  assert.equal(invalidAtDue.state.timer.status, 'running');
+  assert.equal(invalidAtDue.state.timer.status, 'idle');
+  assert.equal(invalidAtDue.state.timer.endsAt, null);
+  assert.equal(invalidAtDue.state.timer.runId, null);
   assert.equal(invalidAtDue.state.timer.remainingMs, 10 * MIN);
   assert.equal(invalidAtDue.state.days['2026-12-16'].focusSessions, 1);
   assert.equal(invalidAtDue.state.days['2026-12-16'].focusMs, 25 * MIN);
@@ -569,9 +590,11 @@ test('番茄钟：服务重启后到期计时只自动结算一次并保留设�
       nextPhase: 'short'
     });
     assert.equal(afterRestart.json.state.timer.phase, 'short');
-    assert.equal(afterRestart.json.state.timer.status, 'running');
-    assert.equal(afterRestart.json.state.timer.endsAt, expiredAt + MIN);
+    assert.equal(afterRestart.json.state.timer.status, 'idle');
+    assert.equal(afterRestart.json.state.timer.endsAt, null);
+    assert.equal(afterRestart.json.state.timer.runId, null);
     assert.equal(afterRestart.json.state.timer.durationMs, 60 * 1000);
+    assert.equal(afterRestart.json.state.timer.remainingMs, MIN);
     assert.equal(afterRestart.json.state.cycleCount, 1);
     assert.deepEqual(afterRestart.json.state.settings, settings);
     assert.equal(afterRestart.json.state.today.focusSessions, 1);
@@ -588,11 +611,29 @@ test('番茄钟：服务重启后到期计时只自动结算一次并保留设�
     assert.equal(lateFinish.json.state.today.focusSessions, 1);
 
     const persisted = JSON.parse(fs.readFileSync(storagePath, 'utf8'));
-    assert.equal(persisted.state.timer.status, 'running');
+    assert.equal(persisted.state.timer.status, 'idle');
     assert.equal(persisted.state.timer.phase, 'short');
     assert.deepEqual(persisted.state.settings, settings);
     const recorded = Object.values(persisted.state.days).filter((day) => day.focusSessions === 1 && day.focusMs === 60 * 1000);
     assert.equal(recorded.length, 1);
+
+    const breakStarted = await call(second.base, 'POST', '/api/ext/pomodoro-timer/timer/action', { action: 'start' });
+    assert.equal(breakStarted.status, 200);
+    assert.equal(breakStarted.json.completed, null);
+    const { state } = breakStarted.json;
+    assert.equal(state.timer.phase, 'short');
+    assert.equal(state.timer.status, 'running');
+    assert.equal(state.timer.endsAt, state.now + MIN);
+    assert.ok(state.timer.runId);
+    assert.notEqual(state.timer.runId, runId);
+
+    const oldFinish = await call(second.base, 'POST', '/api/ext/pomodoro-timer/timer/action', { action: 'finish', runId });
+    assert.equal(oldFinish.status, 200);
+    assert.equal(oldFinish.json.alreadyAdvanced, true);
+    assert.equal(oldFinish.json.completed, null);
+    assert.equal(oldFinish.json.state.timer.runId, state.timer.runId);
+    assert.equal(oldFinish.json.state.timer.endsAt, state.timer.endsAt);
+    assert.equal(oldFinish.json.state.today.focusSessions, 1);
   } finally {
     if (first) await first.app.close().catch(() => {});
     if (second) await second.app.close().catch(() => {});

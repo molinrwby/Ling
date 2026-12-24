@@ -14,6 +14,7 @@ import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
 import { Editor, Extension, Node as TiptapNode, mergeAttributes } from '@tiptap/core';
+import { TextSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import Link from '@tiptap/extension-link';
@@ -168,9 +169,9 @@ export class CollabProvider {
         if (type === MSG_SYNC) {
           const encoder = encoding.createEncoder();
           encoding.writeVarUint(encoder, MSG_SYNC);
-          syncProtocol.readSyncMessage(decoder, encoder, this.doc, this);
+          const syncType = syncProtocol.readSyncMessage(decoder, encoder, this.doc, this);
           if (encoding.length(encoder) > 1) this._send(encoding.toUint8Array(encoder));
-          if (!this.synced) { this.synced = true; this.emit('sync', { synced: true }); }
+          if (!this.synced && syncType === syncProtocol.messageYjsSyncStep2) { this.synced = true; this.emit('sync', { synced: true }); }
         } else if (type === MSG_AWARENESS) {
           awarenessProtocol.applyAwarenessUpdate(this.awareness, decoding.readVarUint8Array(decoder), this);
         }
@@ -280,7 +281,7 @@ function richToolbarSpec() {
  *   contributions 由应用注入：getSelectionActions/getSlashCommands/getEditorBlocks 返回当前已启用插件的贡献，
  *   app() 返回受控的插件门面，onError(error, action) 报告插件错误。每次打开浮层时动态读取，插件重载后自动生效。
  */
-export async function createEditorRuntime({ chapter, mount, user, desktop = false, readOnly = false, onStatus, onSync, onPeers, onError, contributions = null, engine = null, cacheScope = null }) {
+export async function createEditorRuntime({ chapter, mount, user, desktop = false, readOnly = false, onStatus, onSync, onChange, onPeers, onError, contributions = null, engine = null, cacheScope = null }) {
   const type = ['plain', 'markdown', 'rich'].includes(engine) ? engine : (['plain', 'markdown', 'rich'].includes(chapter.docType) ? chapter.docType : 'markdown');
   const ydoc = new Y.Doc();
   const origin = `editor-${chapter.id}-${Date.now()}`;
@@ -298,7 +299,13 @@ export async function createEditorRuntime({ chapter, mount, user, desktop = fals
   // （reset-required / auth-required / access-revoked / access-downgraded）。
   // 必须完整透传，不能只取 status 后把 reason 丢掉。
   provider.on('status', (payload) => { onStatus?.(payload); });
-  provider.on('sync', () => { onSync?.(true); });
+  let pendingTextMatch = '';
+  provider.on('sync', () => {
+    onSync?.(true);
+    const query = pendingTextMatch;
+    pendingTextMatch = '';
+    if (query && mount.isConnected && (mount.contains(document.activeElement) || document.activeElement === document.body)) revealTextMatch(query);
+  });
   const awareness = provider.awareness;
   const emitPeers = () => {
     const list = [];
@@ -308,6 +315,13 @@ export async function createEditorRuntime({ chapter, mount, user, desktop = fals
   awareness.on('change', emitPeers);
   // 广播本端状态、顺便让远端看到在线成员
   const keepalive = setInterval(() => { try { awareness.setLocalStateField('ts', Date.now()); } catch { /* ignore */ } }, 30000);
+  const localUpdates = [];
+  const trackLocalChange = (update, source, _doc, transaction) => {
+    if (readOnly || source === provider || (!transaction.local && source !== idb)) return;
+    if (source !== idb) localUpdates.push(update);
+    onChange?.();
+  };
+  ydoc.on('update', trackLocalChange);
 
   let disposeEditor = () => {};
   let undoManager = null;
@@ -912,18 +926,108 @@ export async function createEditorRuntime({ chapter, mount, user, desktop = fals
     return true;
   }
 
+  async function flushLocal(timeoutMs = 2500) {
+    if (!idb) return false;
+    let timer;
+    let transaction;
+    let timedOut = false;
+    try {
+      const timeout = new Promise(resolve => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          try { transaction?.abort(); } catch { /* already complete */ }
+          resolve(false);
+        }, timeoutMs);
+      });
+      const committed = idb.whenSynced.then(() => {
+        if (timedOut || !idb.db) return false;
+        transaction = idb.db.transaction('updates', 'readwrite');
+        const count = localUpdates.length;
+        const update = count ? Y.mergeUpdates(localUpdates.slice(0, count)) : Y.encodeStateAsUpdate(ydoc);
+        return new Promise(resolve => {
+          transaction.oncomplete = () => { localUpdates.splice(0, count); resolve(true); };
+          transaction.onabort = () => resolve(false);
+          transaction.objectStore('updates').add(update);
+        });
+      });
+      return await Promise.race([timeout, committed]);
+    } catch { return false; }
+    finally { clearTimeout(timer); }
+  }
+
+  function revealTextMatch(query) {
+    if (!query) return false;
+    pendingTextMatch = '';
+    const literal = [...query].map(char => '\\^$.*+?()[]{}|'.includes(char) ? '\\' + char : char).join('');
+    const matcher = new RegExp(literal, 'iu');
+    if (view) {
+      const match = matcher.exec(view.state.doc.toString());
+      if (!match) {
+        if (!provider.synced) pendingTextMatch = query;
+        return false;
+      }
+      view.dispatch({ selection: { anchor: match.index, head: match.index + match[0].length }, scrollIntoView: true });
+    } else if (editor) {
+      let selection;
+      editor.state.doc.descendants((node, pos) => {
+        if (selection) return false;
+        if (!node.isTextblock) return true;
+        let text = '';
+        const positions = [];
+        node.forEach((child, offset) => {
+          const value = child.isText ? child.text : '\uFFFC';
+          for (let index = 0; index < value.length; index += 1) positions.push(pos + 1 + offset + index);
+          text += value;
+        });
+        const match = matcher.exec(text);
+        if (match) selection = TextSelection.create(editor.state.doc, positions[match.index], positions[match.index + match[0].length - 1] + 1);
+        return false;
+      });
+      if (!selection) {
+        if (!provider.synced) pendingTextMatch = query;
+        return false;
+      }
+      editor.view.dispatch(editor.state.tr.setSelection(selection).scrollIntoView());
+    } else return false;
+    ensureCaretVisible();
+    return true;
+  }
+
   return {
     type: currentType,
     toolbarSpec: () => (currentType === 'plain' ? [] : currentType === 'markdown' ? markdownToolbarSpec(readOnly) : richToolbarSpec()),
     hasMarkdownToolbar: currentType === 'markdown',
     runCommand,
     activeStates,
-    flush: (timeoutMs) => provider.flush(timeoutMs),
+    async flush(timeoutMs) {
+      if (!provider.synced) return false;
+      const count = localUpdates.length;
+      const saved = await provider.flush(timeoutMs);
+      if (saved) localUpdates.splice(0, count);
+      return saved;
+    },
+    flushLocal,
     insertText: insertTextAtSelection,
     getSelectionText() {
       if (currentType !== 'rich') return view ? view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to) : '';
       return editor ? editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to, '\n') : '';
     },
+    getWritingPosition() {
+      return currentType === 'rich' ? editor?.state.selection.head : view?.state.selection.main.head;
+    },
+    restoreWritingPosition(caret) {
+      if (!Number.isSafeInteger(caret) || caret < 0) return;
+      if (view) {
+        if (caret > view.state.doc.length && !provider.synced) return false;
+        view.dispatch({ selection: { anchor: Math.min(caret, view.state.doc.length) } });
+      } else if (editor) {
+        const { doc, tr } = editor.state;
+        if (caret > doc.content.size && !provider.synced) return false;
+        const position = doc.resolve(Math.min(caret, doc.content.size));
+        editor.view.dispatch(tr.setSelection(TextSelection.near(position)));
+      }
+    },
+    revealTextMatch,
     ensureCaretVisible,
     focus() { if (currentType !== 'rich') view?.focus(); else editor?.commands.focus(); },
     setEditable(value) { readOnly = !value; if (currentType !== 'rich') { view?.dispatch({ effects: [] }); } else editor?.setEditable(Boolean(value)); },
@@ -941,6 +1045,7 @@ export async function createEditorRuntime({ chapter, mount, user, desktop = fals
       slashMenu.remove();
       slashState = null;
       clearInterval(keepalive);
+      ydoc.off('update', trackLocalChange);
       awareness.off('change', emitPeers);
       try { disposeEditor(); } catch { /* ignore */ }
       try { undoManager?.destroy(); } catch { /* ignore */ }

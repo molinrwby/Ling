@@ -5,13 +5,17 @@ export function catalogTags(plugin) {
   return [typeof plugin.tag === 'string' && plugin.tag.trim() || '未分类'];
 }
 
-export function filterExtensions(plugins, { query = '', tag = '', sort = 'default' } = {}) {
+export function filterExtensions(plugins, { query = '', tag = '', sort = 'default', status = '' } = {}) {
   const terms = query.normalize('NFKC').toLowerCase().trim().split(/\s+/).filter(Boolean);
   const results = plugins.filter(plugin => {
     const tags = catalogTags(plugin);
     if (tag && !tags.includes(tag)) return false;
+    const hasError = Boolean(plugin.error || plugin.clientError || plugin.compatibility?.ok === false);
+    if (status === 'active' && (!plugin.active || hasError)) return false;
+    if (status === 'disabled' && plugin.enabled) return false;
+    if (status === 'error' && !hasError) return false;
     if (!terms.length) return true;
-    const text = [plugin.name, plugin.id, plugin.description, plugin.author, ...tags].join(' ').normalize('NFKC').toLowerCase();
+    const text = [plugin.name, plugin.pluginName, plugin.id, plugin.description, plugin.author, plugin.keywords, ...tags].join(' ').normalize('NFKC').toLowerCase();
     return terms.every(term => text.includes(term));
   });
   const byName = (a, b) => collator.compare(a.name, b.name) || collator.compare(a.id, b.id);

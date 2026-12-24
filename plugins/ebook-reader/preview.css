@@ -199,7 +199,12 @@
 .ling-reader .lr-paper h1 { margin: 8px 0; font: 700 clamp(25px, 4.5cqw, 42px)/1.4 var(--lr-serif); text-align: center; overflow-wrap: anywhere; }
 .ling-reader .lr-paper-rule { background: #b58972; width: 30px; height: 1px; margin: 20px auto 23px; }
 .ling-reader .lr-text { font: var(--lr-text-size, 20px)/1.95 var(--lr-serif); white-space: pre-wrap; overflow-wrap: anywhere; }
-.ling-reader .lr-reader-nav { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding-top: 14px; margin-top: 27px; border-top: 1px solid var(--lr-rule); }
+.ling-reader .lr-reader-nav {
+  display: flex; flex: none; justify-content: space-between; gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--lr-rule); border-radius: 0 0 5px 5px; background: #fcf2e4;
+}
+.ling-reader .lr-reader-nav .lr-btn { min-height: 44px; white-space: nowrap; }
 
 .ling-reader .lr-pdf-head { margin-bottom: 12px; padding: 4px 0; }
 .ling-reader .lr-pdf-head h1 { font: 700 clamp(23px, 4cqw, 37px)/1.4 var(--lr-serif); overflow-wrap: anywhere; margin: 4px 0; }
@@ -219,6 +224,13 @@
   .ling-reader .lr-hero-copy { padding: 18px; }
   .ling-reader .lr-pdf-with-outline { grid-template-columns: minmax(0, 1fr); }
   .ling-reader .lr-pdf-outline { max-height: 150px; }
+}
+
+@media (pointer: coarse), (max-width: 700px) {
+  .ling-reader .lr-scroll { position: relative; scroll-behavior: smooth; }
+  .ling-reader .lr-scroll { height: min(70dvh, 760px); }
+  .ling-reader .lr-scroll .lr-paper { padding-bottom: 34px; }
+  .ling-reader .lr-reader-nav { position: sticky; bottom: 0; z-index: 3; }
 }
 @container ling-study (max-width: 390px) {
   .ling-reader .lr-hero { display: block; }

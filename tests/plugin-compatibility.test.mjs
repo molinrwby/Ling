@@ -142,11 +142,14 @@ test('插件接口公开宿主契约与兼容声明，内置插件均显式声�
     for (const id of builtInIds) {
       const plugin = listed.plugins.find(item => item.id === id);
       assert.ok(plugin, id);
-      assert.equal(plugin.apiVersion, 2, plugin.id);
-      assert.deepEqual(plugin.compat, { minAppVersion: ['music-companion', 'inspiration-inbox'].includes(plugin.id) ? '0.2.3' : '0.2.0', formatVersion: 2 }, plugin.id);
+      const manifest = JSON.parse(fs.readFileSync(path.join(projectRoot, 'plugins', plugin.id, 'plugin.json'), 'utf8'));
+      assert.equal(manifest.apiVersion, 2, plugin.id);
+      assert.ok(parseSemver(manifest.compat?.minAppVersion), plugin.id);
+      assert.equal(manifest.compat.formatVersion, PLUGIN_FORMAT_VERSION, plugin.id);
+      assert.equal(plugin.apiVersion, manifest.apiVersion, plugin.id);
+      assert.deepEqual(plugin.compat, manifest.compat, plugin.id);
       assert.deepEqual(plugin.compatibility, { ok: true, reasons: [] }, plugin.id);
       assert.equal(plugin.active, true, plugin.id);
-      const manifest = JSON.parse(fs.readFileSync(path.join(projectRoot, 'plugins', plugin.id, 'plugin.json'), 'utf8'));
       assert.equal(Object.hasOwn(manifest, 'tag'), false, plugin.id);
       assert.ok(Array.isArray(manifest.tags) && manifest.tags.length >= 1 && manifest.tags.length <= 8, plugin.id);
       assert.equal(new Set(manifest.tags).size, manifest.tags.length, plugin.id);

@@ -3,7 +3,7 @@
   color: var(--text); font-size: 13px; line-height: 1.55;
 }
 .ling-music [hidden] { display: none !important; }
-.ling-music .lm-card, .ling-music .lm-mini {
+.ling-music .lm-card {
   background: var(--paper); border: 1px solid var(--border-strong); box-shadow: var(--shadow);
   border-radius: 16px; padding: 14px;
 }
@@ -11,7 +11,7 @@
   width: min(388px, calc(100vw - 24px)); max-height: calc(100dvh - 70px - env(safe-area-inset-bottom));
   overflow: auto; overscroll-behavior: contain;
 }
-.ling-music .lm-mini { display: flex; padding: 3px; border-radius: 22px; }
+.plugin-status-item.lm-status { gap: 4px; }
 .ling-music .lm-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ling-music strong { font: bold 17px var(--editor-font); color: var(--accent); }
 .ling-music button, .ling-music input { padding: 7px 10px; border-radius: 10px; border: 1px solid transparent; background: transparent; }
@@ -23,6 +23,22 @@
 .ling-music input { min-width: 0; width: 100%; background: var(--surface); border-color: var(--border); }
 .ling-music label input { display: block; margin: 6px 0 8px; }
 .ling-music iframe { display: block; width: 100%; border: 0; border-radius: 12px; margin: 5px 0; }
+.ling-music audio { width: 100%; margin-block: 5px; }
+.ling-music [data-spotify] { justify-content: flex-start; flex-wrap: wrap; }
+.ling-music [data-spotify-action] { background: var(--surface); border-color: var(--border); }
+.ling-music [data-daily-list] > button { display: block; width: 100%; text-align: left; overflow-wrap: anywhere; }
+.ling-music .lm-daily [data-daily-title] { min-width: 0; overflow-wrap: anywhere; }
+.ling-music .lm-library fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.ling-music .lm-library form, .ling-music .lm-library-catalog { padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--border); }
+.ling-music .lm-library ul, .ling-music .lm-library ol { margin: 8px 0; padding: 0; max-height: 17em; overflow: auto; }
+.ling-music .lm-library ol { padding-inline-start: 22px; }
+.ling-music .lm-library li { padding-block: 3px; }
+.ling-music .lm-library ul li, .ling-music .lm-library-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.ling-music .lm-library li button { padding: 4px 6px; }
+.ling-music .lm-library li span { display: block; overflow-wrap: anywhere; }
+.ling-music .lm-library .lm-track-name { flex: 1; min-width: 70px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ling-music .lm-library button:disabled { opacity: .5; }
+.ling-music .lm-library .lm-row small, .ling-music [data-playlist-status] { margin-top: 0; }
 .ling-music [data-source], .ling-music small { font-size: 12px; color: var(--text-soft); }
 .ling-music small, .ling-music details { display: block; margin-top: 12px; }
 .ling-music summary { cursor: pointer; }

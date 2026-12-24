@@ -61,19 +61,15 @@ export function activate(ctx) {
   let confirmPerson = null;
   let confirmReturn = null;
   let backdropDown = false;
+  let statusRoot = null;
 
-  const entry = button('', 'wf-entry');
+  const entry = button('', 'wf-entry plugin-status-control');
   entry.id = 'wf-entry';
   entry.setAttribute('aria-haspopup', 'dialog');
   entry.setAttribute('aria-controls', 'wf-panel');
   entry.setAttribute('aria-expanded', 'false');
-  entry.innerHTML = `<span class="wf-entry-icon">${svg('friends')}</span><span class="wf-entry-copy"><strong>好友</strong><small>书房好友</small></span><span class="wf-badge" hidden></span><span class="wf-entry-chevron">${svg('chevron')}</span>`;
-  const entrySubtitle = entry.querySelector('small');
+  entry.innerHTML = '<span>好友</span><span class="wf-badge" hidden></span>';
   const entryBadge = entry.querySelector('.wf-badge');
-  const messageDot = node('span', 'wf-message-dot');
-  messageDot.hidden = true;
-  messageDot.setAttribute('aria-hidden', 'true');
-  entry.querySelector('.wf-entry-icon').append(messageDot);
   const dialog = node('dialog', 'wf-panel');
   dialog.id = 'wf-panel';
   dialog.setAttribute('aria-labelledby', 'wf-title');
@@ -126,14 +122,9 @@ export function activate(ctx) {
   const userId = (state) => state.authMode === 'local' ? null : state.userId ?? state.user?.id ?? null;
   chat.setAccount(userId(app));
 
-  function attachEntry() {
-    const chip = document.getElementById('user-chip');
-    if (chip && chip.previousElementSibling !== entry) chip.before(entry);
-  }
-
   function position() {
-    const sidebar = entry.closest('.sidebar');
-    const end = sidebar?.getBoundingClientRect().right ?? entry.getBoundingClientRect().right;
+    const anchor = entry.getClientRects().length ? entry : document.getElementById('extensions-btn');
+    const end = anchor?.getBoundingClientRect().left || 0;
     dialog.style.setProperty('--wf-anchor', `${Math.max(0, Math.round(end))}px`);
   }
 
@@ -256,7 +247,10 @@ export function activate(ctx) {
     const { total, counts } = chat.unread();
     const online = data.friends.filter((person) => statusKey(person.status) !== 'offline').length;
     const people = new Map(data.friends.map((person) => [String(person.id), person]));
-    messageDot.hidden = !total;
+    const pending = total + data.incoming.length;
+    if (statusRoot) statusRoot.hidden = !available || !pending;
+    entryBadge.hidden = !pending;
+    entryBadge.textContent = countLabel(pending);
     entry.setAttribute('aria-label', `好友${ready && available ? `，${online} 位在线` : ''}${data.incoming.length ? `，${data.incoming.length} 条待处理申请` : ''}${total ? `，${total} 条私聊未读` : ''}`);
     for (const hit of content.querySelectorAll('.wf-chat-hit')) {
       const person = people.get(hit.dataset.wfId);
@@ -268,9 +262,6 @@ export function activate(ctx) {
     entry.hidden = !available;
     const online = data.friends.filter((person) => statusKey(person.status) !== 'offline').sort(compareFriends);
     const offline = data.friends.filter((person) => statusKey(person.status) === 'offline').sort(compareFriends);
-    entrySubtitle.textContent = ready && available ? `${online.length} 位在线` : '书房好友';
-    entryBadge.hidden = !data.incoming.length;
-    entryBadge.textContent = countLabel(data.incoming.length);
     find('[data-wf-friend-count]').textContent = countLabel(data.friends.length);
     const requestBadge = find('[data-wf-request-count]');
     requestBadge.hidden = !data.incoming.length;
@@ -477,7 +468,6 @@ export function activate(ctx) {
       render();
       if (userId(app) != null) void loadOverview();
     }
-    if (!entry.isConnected) attachEntry();
     if (changed && report) reportIfChanged();
   };
 
@@ -538,7 +528,22 @@ export function activate(ctx) {
   window.addEventListener('online', () => { void reportPresence(); void loadOverview(); }, options);
 
   document.body.append(dialog);
-  attachEntry();
+  ctx.ui?.addStatusItem?.({
+    id: 'unread',
+    render(root) {
+      statusRoot = root;
+      root.classList.add('wf-status');
+      root.append(entry);
+      paintUnread();
+      return () => { if (statusRoot === root) statusRoot = null; };
+    }
+  });
+  const offCommand = ctx.ui?.addCommand?.({
+    id: 'open', title: '打开写作好友', showInTools: true,
+    hint: '查看同一书房的好友和消息', keywords: ['好友', '协作', '社交', '聊天'],
+    availableInTools: () => available && userId(app) != null,
+    run() { if (available && userId(app) != null) openPanel(); },
+  });
   const offState = ctx.onState?.((next) => onState(next));
   const offChapter = ctx.on?.('chapter:opened', () => onState());
   const offFocus = ctx.on?.('focus:changed', () => onState());
@@ -555,6 +560,7 @@ export function activate(ctx) {
   return () => {
     controller.abort();
     clearInterval(timer);
+    offCommand?.();
     offState?.();
     offChapter?.();
     offFocus?.();
@@ -769,7 +775,10 @@ function createChat({ api, signal, entry, onUnread }) {
       if (!raw || typeof raw.id !== 'string' || !Number.isSafeInteger(raw.ts) || raw.ts < 0 || raw.ts > 8.64e15 || raw.senderId == null) continue;
       const senderId = String(raw.senderId);
       if (senderId !== v.me && senderId !== v.id) continue;
-      const content = typeof raw.text === 'string' && raw.text.length > 0 ? { text: raw.text } : rasterUrl(raw.image) ? { image: raw.image } : null;
+      const recommendation = raw.recommendation;
+      const content = typeof raw.text === 'string' && raw.text.length > 0 ? { text: raw.text } : rasterUrl(raw.image) ? { image: raw.image }
+        : recommendation && ['shelf', 'manuscript', 'local'].includes(recommendation.kind) && typeof recommendation.title === 'string'
+          ? { recommendation: { kind: recommendation.kind, title: recommendation.title, author: String(recommendation.author || '') } } : null;
       if (!content) continue;
       const key = JSON.stringify([senderId, raw.id]);
       const previous = v.messages.get(key);
@@ -816,7 +825,7 @@ function createChat({ api, signal, entry, onUnread }) {
       const draft = readLocal(draftKey, '');
       const pending = readLocal(pendingKey, null);
       rooms.set(id, { id, key, person, me: account, draftKey, pendingKey, draft: typeof draft === 'string' ? draft : '',
-        pending: pending && typeof pending.id === 'string' && (typeof pending.text === 'string' || rasterUrl(pending.image)) ? pending : null,
+        pending: pending && typeof pending.id === 'string' && (typeof pending.text === 'string' || rasterUrl(pending.image) || pending.recommendation) ? pending : null,
         messages: new Map(), live: new Set(), dirty: new Map(), abort: generation.signal, scrollBottom: true });
     }
     return rooms.get(id);
@@ -844,11 +853,12 @@ function createChat({ api, signal, entry, onUnread }) {
     if (!v.pending || v.sending || v.abort.aborted) return;
     if (!friends.has(v.id)) { v.actionNotice = '好友关系已变更，无法发送新消息。'; notice(v); return; }
     v.sending = true;
-    const { id, text, image } = v.pending;
+    const { id, text, image, recommendation } = v.pending;
     v.actionNotice = '正在发送…';
     notice(v);
     try {
-      const result = await api.post(`/chat/${encodeURIComponent(v.id)}`, text != null ? { id, text } : { id, image }, { signal: v.abort });
+      const content = recommendation ? { id, recommendation } : text != null ? { id, text } : { id, image };
+      const result = await api.post(`/chat/${encodeURIComponent(v.id)}`, content, { signal: v.abort });
       if (v.abort.aborted) return;
       if (result?.message?.id !== id || String(result.message.senderId) !== v.me) throw new Error('未收到发送确认。');
       merge(v, [result.message], true, true);
@@ -868,6 +878,80 @@ function createChat({ api, signal, entry, onUnread }) {
     v.pending = { id, ...content, ...(content.text != null ? { draft: v.draft } : {}) };
     if (!writeLocal(v.pendingKey, v.pending)) v.storageNotice = '无法保存本机待发记录；请勿刷新页面。';
     void sendPending(v);
+  }
+
+  const recommendationRoute = peer => `/chat/${encodeURIComponent(peer)}/recommendations`;
+
+  async function readRecommendation(v, message, trigger) {
+    const route = `${recommendationRoute(v.id)}/${encodeURIComponent(message.senderId)}/${encodeURIComponent(message.id)}`;
+    try {
+      const result = await api.get(route, { signal: v.abort });
+      if (v.abort.aborted) return;
+      let opening;
+      window.dispatchEvent(new CustomEvent('ling:ebook-recommendation', { detail: {
+        ...result, trigger, signal: v.abort, respond: task => { opening = task; },
+        loadChapter: async (id, signal) => (await api.get(`${route}/chapters/${encodeURIComponent(id)}`, { signal })).text
+      } }));
+      if (!opening) throw new Error('请先启用电子书插件，再打开这条荐书。');
+      await opening;
+      if (!v.abort.aborted) { v.actionNotice = ''; notice(v); }
+    } catch (error) {
+      if (!v.abort.aborted) { v.actionNotice = error?.message || '暂时无法打开荐书。'; notice(v); }
+    }
+  }
+
+  async function pickRecommendation(v) {
+    if (v.recommendPicker || v.pending || v.abort.aborted) return;
+    const dialog = v.recommendPicker = node('dialog', 'wf-book-picker');
+    dialog.setAttribute('aria-label', '推荐书籍');
+    const label = node('label', '', '选择要推荐的书');
+    const select = node('select');
+    label.append(select);
+    const hint = node('p', '', '正在读取书架…');
+    hint.setAttribute('role', 'status');
+    const actions = node('div', 'wf-book-picker-actions');
+    const cancel = control('取消', null, () => dialog.close(), v.eventOptions);
+    const send = control('发送荐书', null, () => {
+      const chosen = choices[Number(select.value)];
+      if (!chosen) return;
+      if (chosen.kind === 'manuscript' && !window.confirm('将整本书稿以只读方式分享给这位好友，72 小时内可通过此会话阅读。继续发送？')) return;
+      dialog.close();
+      queueMessage(v, { recommendation: chosen });
+    }, v.eventOptions);
+    const choices = [];
+    send.disabled = true;
+    select.disabled = true;
+    const updateHint = () => {
+      const kind = choices[Number(select.value)]?.kind;
+      hint.textContent = kind === 'local' ? '发送书名和作者，原文件留在本机。' : kind === 'manuscript' ? '好友可在 72 小时内阅读这本书稿及已保存的更新。' : '好友可在会话中打开已上架的电子书。';
+    };
+    select.onchange = updateHint;
+    actions.append(cancel, send);
+    dialog.append(node('h2', '', '推荐书籍'), label, hint, actions);
+    dialog.addEventListener('close', () => { dialog.remove(); v.recommendPicker = null; if (v.bookButton?.isConnected) v.bookButton.focus(); }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+    try {
+      let local;
+      window.dispatchEvent(new CustomEvent('ling:ebook-local-list', { detail: { respond: result => { local = Promise.resolve(result).catch(() => []); } } }));
+      const [{ shelf, manuscripts }, imported] = await Promise.all([api.get(recommendationRoute(v.id), { signal: v.abort }), local || []]);
+      if (!dialog.open) return;
+      for (const [kind, title, items] of [['shelf', '推荐书架', shelf], ['manuscript', '我的书稿', manuscripts], ['local', '我的本地电子书', imported]]) {
+        if (!items?.length) continue;
+        const group = node('optgroup');
+        group.label = title;
+        for (const item of items) {
+          const option = node('option', '', item.title);
+          option.value = String(choices.length);
+          choices.push(kind === 'local' ? { kind, title: item.title.slice(0, 200), author: item.author.slice(0, 160) } : { kind, sourceId: item.id });
+          group.append(option);
+        }
+        select.append(group);
+      }
+      select.disabled = send.disabled = !choices.length;
+      if (choices.length) { updateHint(); select.focus(); }
+      else hint.textContent = '目前没有可推荐的书籍。';
+    } catch (error) { if (dialog.open) hint.textContent = error?.message || '无法读取书架。'; }
   }
 
   function renderThread(v) {
@@ -893,6 +977,18 @@ function createChat({ api, signal, entry, onUnread }) {
         img.src = message.image;
         img.alt = '自定义表情';
         bubble.append(img);
+      }
+      if (message.recommendation) {
+        const rec = message.recommendation;
+        const card = node('div', 'wf-book-card');
+        card.append(node('small', '', rec.kind === 'manuscript' ? '书稿推荐' : '电子书推荐'), node('strong', '', rec.title));
+        if (rec.author) card.append(node('span', '', rec.author));
+        if (rec.kind !== 'local') {
+          const open = button('打开阅读', 'wf-chat-control');
+          open.onclick = () => void readRecommendation(v, message, open);
+          card.append(open);
+        }
+        bubble.append(card);
       }
       const time = node('time', 'wf-chat-time', `${own ? '我' : personName(v.person)} · ${CHAT_TIME.format(message.ts)}`);
       time.dateTime = new Date(message.ts).toISOString();
@@ -1110,6 +1206,7 @@ function createChat({ api, signal, entry, onUnread }) {
     if (visible()) void sync(v);
   }
   function close(v, restore = false) {
+    if (v.recommendPicker?.open) v.recommendPicker.close();
     v.viewController?.abort();
     v.tab?.remove();
     v.box?.remove();
@@ -1214,7 +1311,8 @@ function createChat({ api, signal, entry, onUnread }) {
     v.toggle.setAttribute('aria-expanded', 'false');
     v.send = control('发送', null, submit, options);
     v.send.classList.add('wf-chat-primary');
-    tools.append(v.toggle, node('small', '', 'Enter 发送 · Shift+Enter 换行'), v.send);
+    v.bookButton = control('荐书', '推荐书籍', () => void pickRecommendation(v), options);
+    tools.append(v.toggle, v.bookButton, node('small', '', 'Enter 发送 · Shift+Enter 换行'), v.send);
     v.picker = node('div', 'wf-chat-picker');
     v.picker.hidden = true;
     const tabs = node('div', 'wf-chat-picker-tabs');

@@ -216,8 +216,37 @@ test('实时安全：WS 升级鉴权、成员隔离与 viewer 只读不落盘', 
     ownerWs.edit('\n主人写入的一句。');
     await ownerWs.flush();
     assert.match(await contentOf(base, owner.cookie, chapterId), /主人写入的一句/);
+    const revisions = await call(base, 'GET', `/api/chapters/${chapterId}/revisions`, undefined, viewer.cookie);
+    assert.equal(revisions.status, 200);
+    assert.equal(revisions.json.revisions[0].author, owner.user.displayName);
     await waitFor(() => viewerWs.doc.getText('content').toString().includes('主人写入的一句'), { label: 'viewer 实时收到合法更新' });
     assert.equal(app.collab.getRoomInfo(chapterId).connections.find((conn) => conn.username === 'viewer_live').role, 'viewer');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('协作修订区分单一作者与多人合并批次', { timeout: 20000 }, async () => {
+  const ctx = await boot();
+  try {
+    const { app, base } = ctx;
+    app.collab.debounceMs = 10_000;
+    const owner = await registerOwner(base);
+    const editor = await registerMember(base, owner.cookie, 'revision_editor');
+    const { bookId, chapterId } = await createChapter(base, owner.cookie);
+    await addMember(base, owner.cookie, bookId, editor.user.username, 'editor');
+    const first = await connect(base, ctx, { cookie: owner.cookie, chapterId });
+    const second = await connect(base, ctx, { cookie: editor.cookie, chapterId });
+    first.edit('【主人修订】');
+    second.edit('【编辑修订】');
+    await waitFor(() => first.doc.getText('content').toString().includes('编辑修订')
+      && second.doc.getText('content').toString().includes('主人修订'), { label: '两人的更新已通过服务端交换' });
+    await first.flush();
+    second.edit('【编辑独立修订】');
+    await second.flush();
+    const result = await call(base, 'GET', `/api/chapters/${chapterId}/revisions`, undefined, owner.cookie);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.json.revisions.map(row => row.author), [editor.user.displayName || editor.user.username, null]);
   } finally {
     await ctx.close();
   }

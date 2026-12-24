@@ -425,6 +425,8 @@ export class Store {
             members: (book.members || []).filter(member => member.userId !== targetId && member.userId !== sourceId) };
           // A new book owner must opt in before the prior owner's plugin grants can be used.
           delete updated.pluginAccess;
+          delete updated.readingOffer;
+          updated.readingOwnerKey = randomUUID();
           return updated;
         })
       };
@@ -512,6 +514,45 @@ export class Store {
     return book.title;
   }
 
+  getReadingBook(bookId, ownerId, ownerKey) {
+    const book = this.library.books.find(item => item.id === bookId && !item.trashedAt && item.ownerId === ownerId);
+    if (!book || (ownerKey !== undefined && ownerKey !== (book.readingOwnerKey || 'original'))) return null;
+    const volumes = (book.volumes || []).map(({ id, title }) => ({ id, title, chapters: [] }));
+    const loose = { title: '正文', chapters: [] };
+    const byId = new Map(volumes.map(volume => [volume.id, volume]));
+    for (const id of book.chapterIds) {
+      const chapter = this._catalogMeta(id);
+      (byId.get(chapter.volumeId) || loose).chapters.push({ id, title: chapter.title });
+    }
+    return { id: book.id, title: book.title, author: book.author, format: 'DRAFT', ownerKey: book.readingOwnerKey || 'original',
+      volumes: [...volumes, loose].filter(volume => volume.chapters.length).map(({ title, chapters }) => ({ title, chapters })) };
+  }
+
+  getReadingChapter(bookId, ownerId, chapterId, ownerKey) {
+    const book = this.library.books.find(item => item.id === bookId && !item.trashedAt && item.ownerId === ownerId);
+    if (!book || (ownerKey !== undefined && ownerKey !== (book.readingOwnerKey || 'original')) || !book.chapterIds.includes(chapterId)) return null;
+    return this._readChapter(chapterId).content ?? '';
+  }
+
+  readingOffers(ownerIsActive) {
+    return this.library.books.filter(book => !book.trashedAt && book.readingOffer && book.ownerId && ownerIsActive(book.ownerId))
+      .map(({ id, title, author, ownerId, readingOffer }) => ({ bookId: id, title, author, ownerId, ...readingOffer }));
+  }
+
+  setReadingOffer(bookId, ownerId, offer) {
+    const book = this._getBookRef(bookId);
+    if (book.ownerId !== ownerId) throw forbiddenError('只有书主可以授权推荐自己的书稿');
+    const previous = book.readingOffer;
+    if (offer) book.readingOffer = offer;
+    else delete book.readingOffer;
+    try { this._persist(); }
+    catch (error) {
+      if (previous) book.readingOffer = previous;
+      else delete book.readingOffer;
+      throw error;
+    }
+  }
+
   claimLegacyBooks(userId) {
     let count = 0;
     for (const book of this.library.books) {
@@ -548,7 +589,11 @@ export class Store {
   transferOwner(bookId, newOwnerId, previousOwnerId) {
     const book = this._getBookRef(bookId);
     if (!newOwnerId) throw validationError('必须指定新的书主');
-    if (book.ownerId !== newOwnerId) delete book.pluginAccess;
+    if (book.ownerId !== newOwnerId) {
+      delete book.pluginAccess;
+      delete book.readingOffer;
+      book.readingOwnerKey = randomUUID();
+    }
     book.ownerId = newOwnerId;
     book.members = book.members.filter((item) => item.userId !== newOwnerId);
     if (previousOwnerId && previousOwnerId !== newOwnerId) {
@@ -622,6 +667,8 @@ export class Store {
     const view = this._bookView(book);
     book.trashedAt = nowIso();
     book.trashedBy = actorId;
+    delete book.readingOffer;
+    book.readingOwnerKey = randomUUID();
     book.updatedAt = book.trashedAt;
     this._persist();
     return view;

@@ -176,22 +176,23 @@ test('插件接口权限：跨书请求、bookStorage 读写与书籍设置均�
     assert.equal(ownerInbox.status, 200);
     assert.deepEqual(ownerInbox.json.items.map((item) => item.text), ['书主的私人灵感']);
 
-    // Upgrade in place with real 1.0 data; no copying or rewriting the account's data file.
+    // 从模板安装替换成内置插件时，仍应能读取 1.0 写入的原有数据。
     fs.cpSync(path.join(projectRoot, 'plugins', 'inspiration-inbox'), inboxDir, { recursive: true });
     assert.equal((await call(base, 'POST', '/api/plugins/reload', undefined, owner.cookie)).status, 200);
     const inboxPath = '/api/ext/inspiration-inbox/items';
-    const personal = await call(base, 'POST', inboxPath, { text: '不关联书籍的灵感' }, owner.cookie);
-    assert.equal(personal.status, 201);
-    const all = await call(base, 'GET', inboxPath, undefined, owner.cookie);
-    assert.deepEqual(all.json.books, [{ id: bookId, title: '权限边界之书' }]);
-    assert.equal(all.json.items.find((item) => item.id === ideaId).bookTitle, '权限边界之书');
-    assert.equal(all.json.items.find((item) => item.id === personal.json.item.id).bookId, null);
-    assert.deepEqual((await call(base, 'GET', inboxPath, undefined, outsider.cookie)).json, { items: [], books: [] });
-    assert.equal((await call(base, 'DELETE', `${inboxPath}/${ideaId}`, undefined, editor.cookie)).status, 404);
-    const viewerPersonal = await call(base, 'POST', inboxPath, { bookId: null, text: '没有书也能记' }, viewer.cookie);
-    assert.equal(viewerPersonal.status, 201);
+    const inboxList = `${inboxPath}?bookId=${bookId}`;
+    const ownerIdeaPath = `${inboxPath}/${bookId}/${ideaId}`;
+    const reloaded = await call(base, 'GET', inboxList, undefined, owner.cookie);
+    assert.equal(reloaded.status, 200);
+    assert.deepEqual(reloaded.json.items, [ownerIdea.json.item]);
+    assert.equal((await call(base, 'POST', inboxPath, { text: '缺少书籍' }, owner.cookie)).status, 400);
+    assert.equal((await call(base, 'GET', inboxList, undefined, outsider.cookie)).status, 403);
+    assert.equal((await call(base, 'DELETE', ownerIdeaPath, undefined, editor.cookie)).status, 404);
+    assert.equal((await call(base, 'POST', inboxPath, { bookId, text: '已不再是成员' }, viewer.cookie)).status, 403);
     const editorIdea = await call(base, 'POST', inboxPath, { bookId, text: '协作者私人灵感' }, editor.cookie);
     assert.equal(editorIdea.status, 201);
+    assert.deepEqual((await call(base, 'GET', inboxList, undefined, editor.cookie)).json.items, [editorIdea.json.item]);
+    assert.deepEqual((await call(base, 'GET', inboxList, undefined, owner.cookie)).json.items, [ownerIdea.json.item]);
 
     // 书籍级插件设置：GET/PUT 返回前都不能泄露给非成员；只有书主/编辑者可写。
     const ownerSettings = await call(base, 'PUT', '/api/plugins/access-probe/settings',
@@ -212,17 +213,15 @@ test('插件接口权限：跨书请求、bookStorage 读写与书籍设置均�
     assert.equal(editorContext.json.note, '编辑者改过的书设', '成员经 ctx.settings 读取的是当前书籍设置');
 
     assert.equal((await call(base, 'DELETE', `/api/books/${bookId}/members/${editor.user.id}`, undefined, owner.cookie)).status, 200);
-    const afterRevoke = await call(base, 'GET', inboxPath, undefined, editor.cookie);
-    assert.deepEqual(afterRevoke.json.books, []);
-    assert.equal(afterRevoke.json.items[0].text, '协作者私人灵感');
-    assert.equal(afterRevoke.json.items[0].bookId, null);
-    assert.equal(afterRevoke.json.items[0].bookTitle, null);
-    assert.equal(afterRevoke.json.items[0].bookUnavailable, true);
+    assert.equal((await call(base, 'GET', inboxList, undefined, editor.cookie)).status, 403);
+    await addMember(base, owner.cookie, bookId, 'editor_scope', 'editor');
+    assert.deepEqual((await call(base, 'GET', inboxList, undefined, editor.cookie)).json.items, [editorIdea.json.item]);
     assert.equal((await call(base, 'DELETE', `/api/books/${bookId}`, undefined, owner.cookie)).status, 200);
-    const afterTrash = await call(base, 'GET', inboxPath, undefined, owner.cookie);
-    assert.equal(afterTrash.json.items.find((item) => item.id === ideaId).bookUnavailable, true);
-    assert.equal((await call(base, 'DELETE', `${inboxPath}/${ideaId}`, undefined, owner.cookie)).status, 200);
-    assert.deepEqual((await call(base, 'GET', inboxPath, undefined, owner.cookie)).json.items.map((item) => item.id), [personal.json.item.id]);
+    assert.equal((await call(base, 'POST', `/api/books/${bookId}/restore`, {}, owner.cookie)).status, 200);
+    assert.deepEqual((await call(base, 'GET', inboxList, undefined, owner.cookie)).json.items, [ownerIdea.json.item], '恢复书籍后仍保留书主的灵感');
+    assert.deepEqual((await call(base, 'GET', inboxList, undefined, editor.cookie)).json.items, [editorIdea.json.item]);
+    assert.equal((await call(base, 'DELETE', ownerIdeaPath, undefined, owner.cookie)).status, 200);
+    assert.deepEqual((await call(base, 'GET', inboxList, undefined, owner.cookie)).json.items, []);
   } finally {
     await app.close();
     fs.rmSync(rootDir, { recursive: true, force: true });

@@ -9,6 +9,7 @@
   line-height: 1.25;
 }
 .wf-entry:hover, .wf-entry[aria-expanded='true'] { background: #ffffff12; border-color: #ffffff19; }
+.wf-status .wf-entry { gap: 5px; padding: 2px 5px; color: var(--text); white-space: nowrap; }
 .wf-entry-icon {
   position: relative;
   flex: 0 0 32px; height: 30px; display: grid; place-items: center;
@@ -284,3 +285,12 @@
   .wf-chat-tools small { display: none; }
   .wf-chat-compose textarea { font-size: 16px; }
 }
+.wf-book-picker { width:min(410px, calc(100vw - 32px)); color:var(--text); background:var(--paper); border:1px solid var(--border); border-radius:16px; padding:20px; }
+.wf-book-picker::backdrop { background:rgb(0 0 0 / 40%); }
+.wf-book-picker h2 { margin:0 0 15px; font-size:1.2rem; }
+.wf-book-picker label, .wf-book-picker select { display:block; width:100%; }
+.wf-book-picker select { margin:6px 0; padding:8px; font:inherit; color:inherit; background:var(--surface); border:1px solid var(--border); border-radius:8px; }
+.wf-book-picker-actions { display:flex; justify-content:flex-end; gap:8px; }
+.wf-book-card { display:grid; justify-items:start; gap:4px; min-width:8rem; overflow-wrap:anywhere; }
+.wf-book-card small, .wf-book-card span { opacity:.8; }
+.wf-book-card button { margin-top:5px; }

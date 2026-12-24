@@ -33,6 +33,9 @@ node src/server.mjs --host 127.0.0.1 --port 4399 --data "$probe"
 
 ## 测试、构建、发布
 
+- 每次正式更新先递增 `src/release-version.json` 的应用版本，并同步 `package.json` 和锁文件；维护 Android 版本序号。为同一版本在 `src/official-release-notes.json` 追加正式公告，保留历次记录。运行 `npm run build`，构建会检查当前版本具有已生效的公告。
+- 网页发布包同时包含应用版本、公告清单和新前端。发布后用测试账号确认 `/api/release-notes/unread` 返回本次版本并验证网页弹窗，再检查确认后可以从更新记录回看。
+
 ```text
 node --test tests/migration.test.mjs tests/backup.test.mjs tests/manuscript-access.test.mjs tests/user-deletion.test.mjs
 npm test

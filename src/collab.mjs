@@ -119,7 +119,7 @@ export class CollabService {
       chapterId: chapter.id, bookId: chapter.bookId, docType: chapter.docType,
       doc, awareness: new awarenessProtocol.Awareness(doc), conns: new Map(),
       dirty: false, flushing: null, timer: null, disposed: false,
-      lastFlushAt: 0, lastActorId: null, lastResult: null,
+      lastFlushAt: 0, pendingActors: new Set(), lastResult: null,
       persistedStateBase64: Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64')
     };
     room.doc.on('update', (update, origin) => this._onDocUpdate(room, update, origin));
@@ -167,12 +167,14 @@ export class CollabService {
 
   _onDocUpdate(room, update, origin) {
     if (room.disposed || origin === 'load' || origin === 'seed') return;
+    let actorId = null;
     if (origin && room.conns.has(origin)) {
       const conn = room.conns.get(origin);
       if (!conn.canWrite || conn.revoked) return; // 只读或已撤销的连接发来的更新永不生效
-      room.lastActorId = conn.user.id;
+      actorId = conn.user.id;
       conn.joined = true;
     }
+    room.pendingActors.add(actorId);
     room.dirty = true;
     const encoder = encoding.createEncoder();
     // 外层消息类型与客户端的 onmessage 分发协议一致：先 SYNC，再是 Sync Update。
@@ -201,20 +203,23 @@ export class CollabService {
     // Install the in-flight promise before a synchronous writer can throw.
     room.flushing = Promise.resolve().then(async () => {
       room.dirty = false;
+      const actors = room.pendingActors;
+      room.pendingActors = new Set();
+      const actorId = actors.size === 1 ? actors.values().next().value : null;
       const yState = Buffer.from(Y.encodeStateAsUpdate(room.doc));
       const previousYState = room.persistedStateBase64;
       let result = null;
       try {
-        if (this.onFlush) result = await this.onFlush({ chapterId: room.chapterId, doc: room.doc, yState, previousYState, actorId: room.lastActorId });
+        if (this.onFlush) result = await this.onFlush({ chapterId: room.chapterId, doc: room.doc, yState, previousYState, actorId });
         const statePath = this._collabPath(room.chapterId);
         const currentOnDisk = fs.existsSync(statePath) ? fs.readFileSync(statePath) : null;
         if (!currentOnDisk || !currentOnDisk.equals(yState)) atomicWrite(statePath, yState);
         room.lastFlushAt = Date.now();
         room.lastResult = result;
-        if (!room.dirty) room.lastActorId = null;
         room.persistedStateBase64 = yState.toString('base64');
       } catch (error) {
         room.dirty = true;
+        for (const actor of actors) room.pendingActors.add(actor);
         this.logger?.error?.(`[collab] 提交章节 ${room.chapterId} 失败：${error.message}`);
         if (!room.disposed && !room.timer) {
           room.timer = setTimeout(() => { room.timer = null; this._flushRoom(room).catch(() => {}); }, 2000);

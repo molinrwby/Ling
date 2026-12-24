@@ -433,6 +433,7 @@ export class ClientPluginHost {
             throw new Error('editorAction.label 不能为空');
           }
           if (definition.label.length > 24) throw new Error('editorAction.label 最多 24 个字符');
+          if (definition.location !== undefined && !['toolbar', 'chapter-menu'].includes(definition.location)) throw new Error('editorAction.location 必须是 toolbar 或 chapter-menu');
           if (definition.docTypes !== undefined) {
             if (!Array.isArray(definition.docTypes) || definition.docTypes.some((type) => !['plain', 'markdown', 'rich'].includes(type))) {
               throw new Error('editorAction.docTypes 只能包含 plain、markdown 或 rich');
@@ -688,7 +689,7 @@ export class ClientPluginHost {
         if (!name.startsWith('add')) return register(...args);
         const [definition] = args;
         const guarded = { ...definition };
-        for (const key of ['run', 'onClick', 'render', 'mount', 'create', 'isVisible', 'visible', 'enabled', 'when']) {
+        for (const key of ['run', 'onClick', 'render', 'mount', 'create', 'isVisible', 'visible', 'enabled', 'when', 'availableInTools']) {
           if (typeof guarded[key] === 'function') {
             const callback = guarded[key];
             guarded[key] = function (...params) { if (active) return callback.apply(this, params); };

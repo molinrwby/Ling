@@ -548,7 +548,7 @@ async function importEpub(file, filenameTitle) {
 }
 
 /** Read a browser File as a plain-text ebook. Never renders book markup. */
-export async function importTextBook(file) {
+export async function importTextBook(file, { recommendation = false } = {}) {
   if (!file || typeof file.name !== 'string' || typeof file.arrayBuffer !== 'function' || typeof file.slice !== 'function') {
     throw problem('请选择 EPUB 或 TXT 文件。');
   }
@@ -556,7 +556,7 @@ export async function importTextBook(file) {
   if (!match) throw problem('仅支持 EPUB 或 TXT 文件。');
   const format = match[1].toLowerCase();
   if (!Number.isSafeInteger(file.size) || file.size < 1) throw problem('文件为空，无法导入。');
-  const limit = format === 'epub' ? EPUB_LIMIT : TXT_LIMIT;
+  const limit = recommendation ? 100 * MiB : format === 'epub' ? EPUB_LIMIT : TXT_LIMIT;
   if (file.size > limit) throw problem(`文件过大；${format.toUpperCase()} 上限为 ${limit / MiB} MB。`);
   const title = label(file.name.slice(0, match.index)) || '未命名电子书';
   return format === 'epub' ? importEpub(file, title) : importTxt(file, title);

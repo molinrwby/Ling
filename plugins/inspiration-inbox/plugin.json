@@ -3,6 +3,7 @@
   "name": "灵感收集箱",
   "version": "1.0.0",
   "apiVersion": 2,
+  "tags": ["灵感素材", "写作效率"],
   "compat": {
     "minAppVersion": "0.2.0",
     "formatVersion": 2

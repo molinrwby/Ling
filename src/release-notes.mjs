@@ -24,7 +24,7 @@ function isPublishTime(value) {
   return Number.isFinite(+time) && time.toISOString() === value;
 }
 
-function readOfficialNotes(file, appVersion, now) {
+export function readOfficialNotes(file, appVersion, now = Date.now()) {
   const manifest = readJson(file, '正式发布记录', { schemaVersion: 1, releases: [] });
   if (manifest?.schemaVersion !== 1 || !Array.isArray(manifest.releases)) throw new Error('正式发布记录格式无效');
   if (!isVersion(appVersion)) return [];
@@ -51,7 +51,13 @@ function readOfficialNotes(file, appVersion, now) {
 
 export function createReleaseNotes({ dataDir, appVersion, notesFile = path.join(dataDir, 'release-notes.json'), now = Date.now }) {
   const confirmationsFile = path.join(dataDir, 'release-notes-confirmations.json');
-  const readReleases = () => readOfficialNotes(notesFile, appVersion, now());
+  const bundled = new URL('./official-release-notes.json', import.meta.url);
+  function readReleases() {
+    const time = now();
+    const releases = new Map(readOfficialNotes(notesFile, appVersion, time).map(entry => [entry.version, entry]));
+    for (const entry of readOfficialNotes(bundled, appVersion, time)) releases.set(entry.version, entry);
+    return [...releases.values()].sort((a, b) => compareVersions(b.version, a.version));
+  }
   function readConfirmations() {
     const state = readJson(confirmationsFile, '发布记录确认', { schemaVersion: 1, accounts: {} });
     if (state?.schemaVersion !== 1 || !isObject(state.accounts) || !Object.values(state.accounts).every(isVersion)) throw new Error('发布记录确认格式无效');

@@ -527,6 +527,7 @@ var ClientPluginHost = class {
             throw new Error("editorAction.label \u4E0D\u80FD\u4E3A\u7A7A");
           }
           if (definition.label.length > 24) throw new Error("editorAction.label \u6700\u591A 24 \u4E2A\u5B57\u7B26");
+          if (definition.location !== void 0 && !["toolbar", "chapter-menu"].includes(definition.location)) throw new Error("editorAction.location \u5FC5\u987B\u662F toolbar \u6216 chapter-menu");
           if (definition.docTypes !== void 0) {
             if (!Array.isArray(definition.docTypes) || definition.docTypes.some((type) => !["plain", "markdown", "rich"].includes(type))) {
               throw new Error("editorAction.docTypes \u53EA\u80FD\u5305\u542B plain\u3001markdown \u6216 rich");
@@ -793,7 +794,7 @@ var ClientPluginHost = class {
         if (!name.startsWith("add")) return register(...args);
         const [definition] = args;
         const guarded = { ...definition };
-        for (const key of ["run", "onClick", "render", "mount", "create", "isVisible", "visible", "enabled", "when"]) {
+        for (const key of ["run", "onClick", "render", "mount", "create", "isVisible", "visible", "enabled", "when", "availableInTools"]) {
           if (typeof guarded[key] === "function") {
             const callback = guarded[key];
             guarded[key] = function(...params) {
@@ -932,7 +933,7 @@ var ClientPluginHost = class {
 };
 
 // src/release-version.json
-var version = "0.2.5";
+var version = "0.3.0";
 
 // public/src/extension-catalog.mjs
 var collator = new Intl.Collator("zh-CN", { numeric: true });
@@ -941,13 +942,17 @@ function catalogTags(plugin) {
   if (Array.isArray(plugin.tags)) return plugin.tags.length ? plugin.tags : ["\u672A\u5206\u7C7B"];
   return [typeof plugin.tag === "string" && plugin.tag.trim() || "\u672A\u5206\u7C7B"];
 }
-function filterExtensions(plugins, { query = "", tag = "", sort = "default" } = {}) {
+function filterExtensions(plugins, { query = "", tag = "", sort = "default", status = "" } = {}) {
   const terms = query.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean);
   const results = plugins.filter((plugin) => {
     const tags = catalogTags(plugin);
     if (tag && !tags.includes(tag)) return false;
+    const hasError = Boolean(plugin.error || plugin.clientError || plugin.compatibility?.ok === false);
+    if (status === "active" && (!plugin.active || hasError)) return false;
+    if (status === "disabled" && plugin.enabled) return false;
+    if (status === "error" && !hasError) return false;
     if (!terms.length) return true;
-    const text = [plugin.name, plugin.id, plugin.description, plugin.author, ...tags].join(" ").normalize("NFKC").toLowerCase();
+    const text = [plugin.name, plugin.pluginName, plugin.id, plugin.description, plugin.author, plugin.keywords, ...tags].join(" ").normalize("NFKC").toLowerCase();
     return terms.every((term) => text.includes(term));
   });
   const byName = (a, b) => collator.compare(a.name, b.name) || collator.compare(a.id, b.id);
@@ -1373,7 +1378,7 @@ var PLUGIN_THEME_TOKENS = {
   editorBg: "--editor-bg",
   seal: "--seal"
 };
-var TOPBAR_DEFAULT = ["plugin-header-actions", "search-btn", "outline-btn", "members-btn", "trash-btn", "admin-btn", "theme-btn", "layout-btn", "focus-btn", "extensions-btn"];
+var TOPBAR_DEFAULT = ["plugin-header-actions", "search-btn", "outline-btn", "members-btn", "trash-btn", "admin-btn", "theme-btn", "layout-btn", "focus-btn", "extensions-btn", "workspace-more-btn"];
 var STATUS_DEFAULT = ["book", "chapter", "plugins", "sync", "saved", "palette"];
 var TOOLBAR_META = {
   bold: ["\u7C97\u4F53", "B"],
@@ -1455,6 +1460,7 @@ function defaultPreferences() {
     pluginLayoutBase: null,
     savedLayouts: [],
     language: "zh",
+    pinnedTools: [],
     customCss: "",
     welcomeTitle: "\u628A\u6545\u4E8B\uFF0C\u4E00\u5B57\u4E00\u53E5\u5199\u4E0B\u53BB\u3002",
     welcomeSubtitle: "\u7FCE\u662F\u4E00\u95F4\u53EA\u5C5E\u4E8E\u4F60\u7684\u5B89\u9759\u4E66\u623F\u3002\u4E00\u672C\u4E66\uFF0C\u4E00\u7AE0\u4E00\u7AE0\uFF0C\u6162\u6162\u5199\u3002",
@@ -1470,6 +1476,7 @@ function mergePreferences(raw) {
   const result = { ...base, ...src };
   result.shortcuts = { ...base.shortcuts, ...src.shortcuts && typeof src.shortcuts === "object" ? src.shortcuts : {} };
   result.pluginShortcuts = {};
+  result.pinnedTools = Array.isArray(src.pinnedTools) ? [...new Set(src.pinnedTools.filter((key) => typeof key === "string" && /^(panel|view|command):[\w-]{1,64}:[\w-]{1,64}$/.test(key)))].slice(0, 2) : [];
   if (src.pluginShortcuts && typeof src.pluginShortcuts === "object" && !Array.isArray(src.pluginShortcuts)) {
     for (const [key, combo] of Object.entries(src.pluginShortcuts)) {
       if (/^[A-Za-z0-9_-]{1,64}:[A-Za-z0-9_-]{1,64}$/.test(key) && typeof combo === "string" && combo.length <= 40) result.pluginShortcuts[key] = combo;
@@ -1842,14 +1849,7 @@ async function enterApp(user) {
   setupEditorBridge();
   bindAppEvents();
   await loadPlugins();
-  const saved = (() => {
-    try {
-      return JSON.parse(localStorage.getItem("ling.lastPlace") || "null");
-    } catch {
-      return null;
-    }
-  })();
-  const initialBookId = saved?.bookId || localStorage.getItem("ling.lastBook") || null;
+  const initialBookId = lastWritingPlace()?.bookId || null;
   await refreshLibrary({ bookId: initialBookId });
   connectEvents();
   emitAppEvent("auth:ready", user);
@@ -1894,6 +1894,10 @@ function applyPreferences() {
   els.appView.classList.toggle("focus-mode", !!state.focusMode);
   els.appView.classList.toggle("sidebar-collapsed", !!P.sidebarCollapsed);
   els.appView.classList.toggle("sidebar-open", !!state.sidebarOpen);
+  const directoryOpen = !state.focusMode && (isMobileViewport() ? state.sidebarOpen : !P.sidebarCollapsed);
+  if (els.sidebar) els.sidebar.inert = !directoryOpen;
+  els.menuBtn?.setAttribute("aria-expanded", String(directoryOpen));
+  els.chapterOutlineBtn?.setAttribute("aria-expanded", String(state.outlineOpen));
   els.appView.dataset.panelPosition = P.panelPosition || "right";
   els.appView.dataset.language = P.language || "zh";
   applyTopbarPreferences();
@@ -1937,7 +1941,6 @@ function applyStatusPreferences() {
   const order = completeOrder(P.statusOrder, STATUS_DEFAULT);
   const nodes = new Map($$("#status-items [data-status-key]").map((node) => [node.dataset.statusKey, node]));
   const hidden = new Set(P.statusHidden);
-  if (P.topbarHidden.includes("plugin-header-actions")) hidden.add("plugins");
   const anchor = order.find((key) => !hidden.has(key) && ["sync", "saved", "palette"].includes(key)) || "";
   order.forEach((key, index) => {
     const node = nodes.get(key);
@@ -2093,7 +2096,7 @@ function applyCustomCss() {
     ".app-view.sidebar-collapsed:not(.sidebar-open) .sidebar{transform:translateX(-102%);}",
     ".app-view.sidebar-collapsed.sidebar-open .sidebar{transform:none!important;box-shadow:18px 0 42px rgba(0,0,0,.32);}",
     ".sidebar-collapsed .workspace{margin-left:0;}",
-    ".focus-mode #topbar,.focus-mode #statusbar{opacity:0;pointer-events:none;}",
+    ".focus-mode #topbar{display:none;}",
     ".focus-mode .editor-toolbar{opacity:.25;}",
     ".focus-mode .editor-toolbar:hover{opacity:1;}"
   ].join("\n");
@@ -2235,19 +2238,14 @@ function syncInspectorMount() {
   }
   els.pluginInspector.hidden = false;
   els.pluginInspector.dataset.panelKey = panel.key;
-  els.pluginInspector.innerHTML = `<header class="plugin-inspector-head"><div class="plugin-inspector-title"><span class="plugin-inspector-glyph" aria-hidden="true">${pluginIcon(panel.icon, "\u2726")}</span><div><span class="eyebrow">PLUGIN PANEL</span><h2>${esc(panel.title)}</h2>${panel.description ? `<p>${esc(panel.description)}</p>` : ""}</div></div><button type="button" class="ghost icon-btn" data-plugin-inspector-close title="\u6536\u8D77\u63D2\u4EF6\u9762\u677F" aria-label="\u6536\u8D77\u63D2\u4EF6\u9762\u677F">\u2715</button></header><div class="plugin-inspector-body"></div>`;
+  els.pluginInspector.innerHTML = `<header class="plugin-inspector-head"><div class="plugin-inspector-title"><span class="plugin-inspector-glyph" aria-hidden="true">${pluginIcon(panel.icon, "\u2726")}</span><div><h2 tabindex="-1">${esc(panel.title)}</h2>${panel.description ? `<p>${esc(panel.description)}</p>` : ""}</div></div><button type="button" class="ghost icon-btn" data-plugin-inspector-close title="\u6536\u8D77\u63D2\u4EF6\u9762\u677F" aria-label="\u6536\u8D77\u63D2\u4EF6\u9762\u677F">\u2715</button></header><div class="plugin-inspector-body"></div>`;
   const body = els.pluginInspector.querySelector(".plugin-inspector-body");
   try {
     const result = panel.mount(body, {
       app: pluginAppFacade(),
       plugin: state.plugins.find((plugin) => plugin.id === panel.pluginId) || { id: panel.pluginId },
       close: () => {
-        if (state.activeInspectorKey === panel.key) {
-          state.activeInspectorKey = null;
-          syncInspectorMount();
-          updateChrome();
-          emitAppEvent("state:changed", getStateForPlugins());
-        }
+        if (state.activeInspectorKey === panel.key) void toggleInspectorPanel(panel.key);
       }
     });
     if (typeof result === "function") state.extra.inspectorCleanup = result;
@@ -2271,13 +2269,19 @@ async function toggleInspectorPanel(key) {
   if (state.activeInspectorKey === key) {
     state.activeInspectorKey = null;
     syncInspectorMount();
+    const opener = state.extra.inspectorOpener;
+    state.extra.inspectorOpener = null;
+    if (opener?.isConnected && opener !== document.body && opener.getClientRects().length) opener.focus({ preventScroll: true });
+    else state.editorRuntime?.focus?.();
   } else {
+    state.extra.inspectorOpener = document.activeElement;
     if (state.outlineOpen) {
       state.outlineOpen = false;
       if (els.outlinePanel) els.outlinePanel.hidden = true;
     }
     state.activeInspectorKey = key;
     syncInspectorMount();
+    els.pluginInspector?.querySelector("h2")?.focus({ preventScroll: true });
   }
   updateChrome();
   emitAppEvent("state:changed", getStateForPlugins());
@@ -2382,6 +2386,7 @@ function closePluginView() {
 }
 function syncPluginContributions({ persistMissing = true } = {}) {
   state.pluginHost?.mountSlots(els.pluginHeaderActions, els.pluginStatus);
+  renderPinnedTools();
   if (persistMissing && state.prefs.pluginTheme && !getPluginTheme(state.prefs.pluginTheme)) {
     state.prefs.pluginTheme = "";
     state.prefs.theme = THEMES[state.prefs.themeFallback] ? state.prefs.themeFallback : "light";
@@ -2455,10 +2460,11 @@ function pluginAppFacade() {
     getPreferences: () => JSON.parse(JSON.stringify(state.prefs)),
     getActiveChapter: () => state.chapter ? { ...state.chapter, access: state.access } : null,
     saveCurrent: () => saveCurrent(),
+    getEditorSelectionText: () => state.editorRuntime?.getSelectionText?.() || "",
     insertText: (text, options) => insertIntoEditor(text, options),
     notify: (message, options) => notify(message, options),
     openExtensions: (tab = "tools", panelKey = null) => openDrawer(tab, panelKey),
-    closeExtensions: () => closeDrawer(),
+    closeExtensions: () => closeDrawer({ restoreFocus: true }),
     showCommandPalette: () => openPalette(),
     openBook: (bookId, chapterId) => openChapter(bookId, chapterId),
     createChapter: (bookId, input) => createChapter(bookId, input),
@@ -2479,11 +2485,8 @@ function bindAppEvents() {
       togglePluginMenu();
       return;
     }
-    const button = event.target.closest("[data-plugin-action]");
-    if (!button) return;
-    const action = state.pluginHost?.slots?.header?.find((item) => `${item.pluginId}:${item.id}` === button.dataset.pluginAction);
-    if (!action) return;
-    Promise.resolve().then(() => action.onClick({ event, app: pluginAppFacade(), plugin: action.pluginId })).catch((error) => notify(getErrorMessage(error), { type: "error" }));
+    const pinned = event.target.closest("[data-pinned-tool]");
+    if (pinned) void openDrawerTool(pinned.dataset.pinnedTool, event);
   });
   document.addEventListener("click", (event) => {
     if (els.pluginMenu?.hidden) return;
@@ -2495,16 +2498,46 @@ function setupEditorBridge() {
 }
 function setSaveState(label, kind = "saved") {
   if (!els.syncStatus) return;
-  els.syncStatus.textContent = label;
+  if (els.syncStatus.textContent !== label) els.syncStatus.textContent = label;
   els.syncStatus.dataset.state = kind;
+  if (els.savedAt) els.savedAt.textContent = "";
+  const retry = id("retry-save-btn");
+  if (retry) retry.hidden = !state.editorRuntime || !["error", "offline-error"].includes(kind);
 }
-function updateSavedAt(iso = state.lastSavedAt) {
-  if (!els.savedAt) return;
-  if (state.editorFallback) {
-    els.savedAt.textContent = "\u539F\u7A3F\u672A\u6539\u52A8";
+function renderChapterSaveState(session = state.editor?.save) {
+  if (!session) return;
+  if (session.readOnly) {
+    setSaveState("\u53EA\u8BFB\u67E5\u770B", "readonly");
     return;
   }
-  els.savedAt.textContent = iso ? `\u5DF2\u4FDD\u5B58 \xB7 ${fmtTime(iso)}` : "\u5DF2\u4FDD\u5B58";
+  if (session.saving) {
+    setSaveState("\u4FDD\u5B58\u4E2D\u2026", "syncing");
+    return;
+  }
+  const dirty = session.revision > session.serverRevision;
+  const local = dirty && session.localRevision >= session.revision;
+  if (session.titleFailed) {
+    setSaveState("\u6807\u9898\u4FDD\u5B58\u672A\u786E\u8BA4", "error");
+  } else if (session.failed) {
+    setSaveState(local ? "\u672C\u673A\u8349\u7A3F\u5F85\u540C\u6B65" : "\u4FDD\u5B58\u672A\u786E\u8BA4", local ? "offline" : "error");
+  } else if (session.connection === "offline") {
+    setSaveState(local ? "\u672C\u673A\u8349\u7A3F\u5F85\u540C\u6B65" : "\u79BB\u7EBF \xB7 \u53EF\u7EE7\u7EED\u5199", "offline");
+  } else if (session.connection !== "ready") {
+    setSaveState("\u8FDE\u63A5\u4E66\u623F\u4E2D\u2026", "syncing");
+  } else if (dirty || session.titleDirty) {
+    setSaveState("\u7B49\u5F85\u4FDD\u5B58\u2026", "syncing");
+  } else {
+    const time = state.lastSavedAt ? ` \xB7 ${fmtTime(state.lastSavedAt)}` : "";
+    setSaveState(`\u5DF2\u4FDD\u5B58\u5230\u4E66\u623F${time}`, "saved");
+  }
+  if (session.failed && local && !session.titleFailed) id("retry-save-btn")?.removeAttribute("hidden");
+}
+function scheduleChapterSave(session = state.editor?.save) {
+  if (!session || session.readOnly) return;
+  clearTimeout(session.timer);
+  session.timer = setTimeout(() => {
+    if (state.editor?.save === session) void saveCurrent({ silent: true });
+  }, state.prefs.autosaveDelay);
 }
 function updateStats() {
   const book = activeBook();
@@ -2512,7 +2545,6 @@ function updateStats() {
   if (els.bookStat) els.bookStat.textContent = book ? `\u5168\u4E66 ${total.toLocaleString()} \u5B57` : "\u5168\u4E66 0 \u5B57";
   if (els.chapterStat) els.chapterStat.textContent = state.chapter ? `\u672C\u7AE0 ${(activeChapterMeta()?.wordCount || 0).toLocaleString()} \u5B57` : "\u672C\u7AE0 0 \u5B57";
   if (els.extensionsCount) els.extensionsCount.textContent = String(state.plugins.filter((plugin) => plugin.active).length);
-  updateSavedAt();
 }
 function updateChrome() {
   const book = activeBook();
@@ -2528,6 +2560,7 @@ function updateChrome() {
   const show = (node, flag) => {
     if (node) node.hidden = !flag;
   };
+  show(els.returnSearchBtn, hasChapter && state.extra.searchReturn?.chapterId === state.activeChapterId);
   show(els.membersBtn, Boolean(book));
   show(els.trashBtn, Boolean(state.user));
   show(els.adminBtn, Boolean(isAdmin()));
@@ -2553,10 +2586,15 @@ function updateChrome() {
     els.publishBadge.textContent = protectedView ? "\u53EA\u8BFB\u4FDD\u62A4" : "\u53EA\u8BFB";
     els.publishBadge.title = protectedView ? "\u5BF9\u5E94\u683C\u5F0F\u7684\u7F16\u8F91\u5668\u4E0D\u53EF\u7528\uFF1A\u4EC5\u53EA\u8BFB\u67E5\u770B\u4E0E\u5BFC\u51FA\uFF0C\u539F\u7A3F\u4E0D\u4F1A\u964D\u7EA7\u4FDD\u5B58" : "\u4F60\u5728\u672C\u4E66\u7684\u89D2\u8272\u662F\u67E5\u770B\u8005";
   }
-  if (els["chapterTitle"]) {
-    els.chapterTitle.value = chapter?.title || "";
-    els.chapterTitle.disabled = !writable || !hasChapter || Boolean(state.editorFallback);
-    els.chapterTitle.placeholder = hasChapter ? "\u7AE0\u8282\u6807\u9898" : "";
+  if (els.chapterTitle) {
+    const title = els.chapterTitle;
+    const chapterId = hasChapter ? chapter.id : "";
+    if (title.dataset.chapterId !== chapterId || !state.editor?.save?.titleDirty && document.activeElement !== title) {
+      title.value = chapter?.title || "";
+    }
+    title.dataset.chapterId = chapterId;
+    title.disabled = !writable || !hasChapter || Boolean(state.editorFallback);
+    title.placeholder = hasChapter ? "\u7AE0\u8282\u6807\u9898" : "";
   }
   if (els.extensionsBtn) els.extensionsBtn.title = state.prefs.language === "en" ? "Extensions" : "\u6269\u5C55\u4E2D\u5FC3";
   updateStats();
@@ -2576,8 +2614,9 @@ function connectEvents() {
     if (cloudPluginGoverned() && state.eventSource === es) void loadPlugins({ quiet: true });
   };
   es.addEventListener("ready", () => {
+    if (state.eventSource !== es) return;
     state.connection = "connected";
-    if (state.connectionState !== "connected") setSaveState("\u5728\u7EBF", "saved");
+    if (!state.chapter) setSaveState("\u5728\u7EBF", "saved");
     syncCloudPlugins();
   });
   es.addEventListener("plugins.changed", syncCloudPlugins);
@@ -2596,7 +2635,7 @@ function connectEvents() {
       } catch {
       }
       scheduleLibraryRefresh();
-      if (name === "chapter.updated" && payload?.chapter?.id === state.activeChapterId && payload.chapter.title && document.activeElement !== els.chapterTitle) {
+      if (name === "chapter.updated" && payload?.chapter?.id === state.activeChapterId && payload.chapter.title && !state.editor?.save?.titleDirty && document.activeElement !== els.chapterTitle) {
         state.chapter.title = payload.chapter.title;
         updateChrome();
       }
@@ -2618,24 +2657,15 @@ function connectEvents() {
     }
     scheduleLibraryRefresh();
     if (payload?.chapter?.id === state.activeChapterId) {
-      if (payload.chapter.title && document.activeElement !== els.chapterTitle) state.chapter.title = payload.chapter.title;
-      state.lastSavedAt = (/* @__PURE__ */ new Date()).toISOString();
-      updateSavedAt();
-      if (payload.actorId === state.user?.id || payload.actorId == null) {
-        if (state.connection !== "offline") setSaveState("\u5DF2\u540C\u6B65", "saved");
-      }
+      if (payload.chapter.title && !state.editor?.save?.titleDirty && document.activeElement !== els.chapterTitle) state.chapter.title = payload.chapter.title;
     }
     emitAppEvent("chapter:saved", { chapterId: payload?.chapter?.id, delta: payload?.delta, actorId: payload?.actorId });
   });
   es.addEventListener("users.changed", scheduleLibraryRefresh);
   es.onerror = () => {
-    if (es.readyState === EventSource.CLOSED) {
-      state.connection = "offline";
-      setSaveState("\u5B9E\u65F6\u8FDE\u63A5\u4E2D\u65AD\uFF0C\u6B63\u5728\u91CD\u8BD5\u2026", "offline");
-    } else if (state.connection !== "offline") {
-      state.connection = "offline";
-      setSaveState("\u8FDE\u63A5\u4E2D\u2026", "syncing");
-    }
+    if (state.eventSource !== es) return;
+    state.connection = "offline";
+    if (!state.chapter) setSaveState("\u5B9E\u65F6\u8FDE\u63A5\u4E2D\u65AD\uFF0C\u6B63\u5728\u91CD\u8BD5\u2026", "offline");
     if (!state.extra.authProbeTimer) {
       state.extra.authProbeTimer = setTimeout(() => {
         state.extra.authProbeTimer = null;
@@ -2647,32 +2677,25 @@ function connectEvents() {
   };
 }
 async function refreshLibrary(options = {}) {
-  const { bookId = null, chapterId = null, keepEditor = false } = options;
+  const { bookId = null, chapterId = null } = options;
   const { books } = await api.get("/api/library");
   state.books = books;
-  let book = state.books.find((item) => item.id === (bookId || state.currentBookId)) || state.books[0] || null;
-  if (state.books.length && state.activeChapterId && !state.books.some((item) => item.chapters.some((chapter) => chapter.id === state.activeChapterId))) {
-    if (!keepEditor) {
-      state.activeChapterId = null;
-    }
-  }
-  state.currentBookId = book?.id || null;
-  const activeStillExists = state.activeChapterId && state.books.some((item) => item.chapters.some((chapter) => chapter.id === state.activeChapterId));
-  if (!activeStillExists) {
-    destroyEditor();
+  const book = books.find((item) => item.id === (bookId || state.currentBookId)) || books[0] || null;
+  const activeBookEntry = state.activeChapterId && books.find((item) => item.chapters.some((chapter) => chapter.id === state.activeChapterId));
+  if (!activeBookEntry && state.activeChapterId) {
+    void destroyEditor();
     state.activeChapterId = null;
     state.chapter = null;
     state.access = null;
   }
-  const wantedChapter = chapterId || (activeStillExists ? null : null);
+  if (activeBookEntry) state.currentBookId = activeBookEntry.id;
+  else if (!state.activeChapterId) state.currentBookId = book?.id || null;
   renderSidebar();
   renderWelcome();
   updateChrome();
-  if (wantedChapter && book?.chapters.some((chapter) => chapter.id === wantedChapter)) await openChapter(book.id, wantedChapter);
-  else if (!activeStillExists) {
-    showWelcome();
-  }
-  if (book) localStorage.setItem("ling.lastBook", book.id);
+  if (chapterId && book?.chapters.some((chapter) => chapter.id === chapterId)) await openChapter(book.id, chapterId);
+  else if (!state.activeChapterId && (state.activePluginView || state.editorRuntime)) await showWelcome();
+  if (state.currentBookId) localStorage.setItem("ling.lastBook", state.currentBookId);
   if (state.outlineOpen) renderOutlinePanel();
   if (state.drawerOpen) renderDrawer();
   if (state.paletteOpen) openPalette(els.paletteInput?.value || "");
@@ -2706,14 +2729,21 @@ async function hardReloadLibrary({ reloadPreferences = false } = {}) {
 }
 function renderSidebar() {
   if (!els.bookList) return;
+  const focused = els.bookList.contains(document.activeElement) ? document.activeElement : null;
   renderPluginNav();
   if (!state.books.length) {
     els.bookList.innerHTML = '<div class="book-empty"><strong>\u4E66\u67B6\u8FD8\u662F\u7A7A\u7684</strong><p>\u70B9\u4E0A\u9762\u7684\u300C\u65B0\u5EFA\u300D\uFF0C\u4E3A\u7B2C\u4E00\u672C\u4E66\u8D77\u4E2A\u540D\u5B57\u3002</p></div>';
     return;
   }
+  if (state.extra.batchBookId !== state.currentBookId) {
+    state.extra.batchBookId = null;
+    state.checkedChapters = /* @__PURE__ */ new Set();
+  }
   const checked = state.checkedChapters || /* @__PURE__ */ new Set();
   els.bookList.innerHTML = state.books.map((book) => {
     const active = book.id === state.currentBookId;
+    const editable = ["owner", "editor"].includes(book.role);
+    const selecting = editable && state.extra.batchBookId === book.id;
     const roleLabel = { owner: "\u4E66\u4E3B", editor: "\u7F16\u8F91", viewer: "\u53EA\u8BFB" }[book.role] || "";
     const volumes = book.volumes || [];
     const chapters = book.chapters || [];
@@ -2725,28 +2755,33 @@ function renderSidebar() {
     } else groups.push({ volume: null, chapters });
     const chapterHtml = (chapter) => {
       const isActive = chapter.id === state.activeChapterId;
-      return `<div class="chapter-row ${isActive ? "is-active" : ""}" data-action="select-chapter" data-book-id="${esc(book.id)}" data-chapter-id="${esc(chapter.id)}" draggable="true" title="${esc(chapter.title || "\u672A\u547D\u540D\u7AE0\u8282")}">
-        <input type="checkbox" class="chapter-check" data-action="check-chapter" data-chapter-id="${esc(chapter.id)}" aria-label="\u9009\u62E9\u7AE0\u8282 ${esc(chapter.title || "\u672A\u547D\u540D\u7AE0\u8282")}" ${checked.has(chapter.id) ? "checked" : ""}>
-        <span class="chapter-select"><span class="chapter-name">${esc(chapter.title || "\u672A\u547D\u540D\u7AE0\u8282")}</span><span class="chapter-meta"><span class="chapter-wordcount">${Number(chapter.wordCount || 0).toLocaleString()}</span>${chapter.docType === "rich" ? '<span class="doc-dot" title="\u5BCC\u6587\u672C\u7AE0\u8282">\u5BCC</span>' : ""}${(chapter.tags || []).slice(0, 2).map((tag) => `<span class="tag-dot">#${esc(tag)}</span>`).join("")}</span></span>
+      const name = esc(chapter.title || "\u672A\u547D\u540D\u7AE0\u8282");
+      return `<div class="chapter-row ${isActive ? "is-active" : ""}" data-book-id="${esc(book.id)}" data-chapter-id="${esc(chapter.id)}" draggable="${editable && !selecting}" title="${name}">
+        ${selecting ? `<input type="checkbox" class="chapter-check" data-action="check-chapter" data-chapter-id="${esc(chapter.id)}" aria-label="\u9009\u62E9\u7AE0\u8282 ${name}" ${checked.has(chapter.id) ? "checked" : ""}>` : ""}
+        <button class="chapter-select" type="button" data-action="select-chapter" data-book-id="${esc(book.id)}" data-chapter-id="${esc(chapter.id)}" ${isActive ? 'aria-current="page"' : ""} aria-label="${name}"><span class="chapter-name">${name}</span><span class="chapter-meta" aria-hidden="true"><span class="chapter-wordcount">${Number(chapter.wordCount || 0).toLocaleString()}</span>${chapter.docType === "rich" ? '<span class="doc-dot" title="\u5BCC\u6587\u672C\u7AE0\u8282">\u5BCC</span>' : ""}${(chapter.tags || []).slice(0, 2).map((tag) => `<span class="tag-dot">#${esc(tag)}</span>`).join("")}</span></button>
         <button class="chapter-menu" type="button" data-action="chapter-menu" data-book-id="${esc(book.id)}" data-chapter-id="${esc(chapter.id)}" title="\u7AE0\u8282\u64CD\u4F5C" aria-label="\u7AE0\u8282\u64CD\u4F5C\uFF1A${esc(chapter.title || "\u672A\u547D\u540D\u7AE0\u8282")}">\u22EF</button>
       </div>`;
     };
     const groupsHtml = groups.map(({ volume, chapters: list }) => volume ? `<div class="volume-block" data-volume-id="${esc(volume.id)}"><div class="volume-head"><span class="volume-name">\u25BE ${esc(volume.title)}</span><button type="button" class="volume-menu" data-action="volume-menu" data-book-id="${esc(book.id)}" data-volume-id="${esc(volume.id)}" title="\u5206\u5377\u64CD\u4F5C">\u22EF</button></div>${list.map(chapterHtml).join("") || '<div class="volume-empty">\u8FD9\u4E00\u5377\u8FD8\u6CA1\u6709\u7AE0\u8282</div>'}</div>` : `<div class="chapter-list" data-book-id="${esc(book.id)}">${list.map(chapterHtml).join("")}</div>`).join("");
     return `<section class="book-card ${active ? "is-active" : ""}" data-book-id="${esc(book.id)}">
       <div class="book-head">
-        <button class="book-select" type="button" data-action="open-book" data-book-id="${esc(book.id)}" title="\u6253\u5F00\u300A${esc(book.title || "\u672A\u547D\u540D\u4E66\u7C4D")}\u300B"><span class="book-title">${esc(book.title || "\u672A\u547D\u540D\u4E66\u7C4D")}</span><span class="book-sub">${chapters.length} \u7AE0 \xB7 ${Number(book.wordCount || 0).toLocaleString()} \u5B57 \xB7 ${roleLabel}</span></button>
+        <button class="book-select" type="button" data-action="open-book" data-book-id="${esc(book.id)}" aria-expanded="${active}" aria-controls="book-tree-${esc(book.id)}" title="\u6253\u5F00\u300A${esc(book.title || "\u672A\u547D\u540D\u4E66\u7C4D")}\u300B"><span class="book-title">${esc(book.title || "\u672A\u547D\u540D\u4E66\u7C4D")}</span><span class="book-sub">${chapters.length} \u7AE0 \xB7 ${Number(book.wordCount || 0).toLocaleString()} \u5B57 \xB7 ${roleLabel}</span></button>
         <button class="book-menu" type="button" data-action="book-menu" data-book-id="${esc(book.id)}" title="\u4E66\u7C4D\u64CD\u4F5C" aria-label="\u4E66\u7C4D\u64CD\u4F5C\uFF1A${esc(book.title || "\u672A\u547D\u540D\u4E66\u7C4D")}">\u22EF</button>
       </div>
-      <div class="book-body">${groupsHtml}
-        <div class="tree-add-row"><button class="tree-add" type="button" data-action="new-chapter" data-book-id="${esc(book.id)}">\uFF0B \u65B0\u5EFA\u7AE0\u8282</button><button class="tree-add" type="button" data-action="new-volume" data-book-id="${esc(book.id)}">\uFF0B \u5206\u5377</button></div>
+      <div class="book-body" id="book-tree-${esc(book.id)}" ${active ? "" : "hidden"}>${groupsHtml}
+        ${editable ? `<div class="tree-add-row"><button class="tree-add" type="button" data-action="new-chapter" data-book-id="${esc(book.id)}">\uFF0B \u65B0\u5EFA\u7AE0\u8282</button><button class="tree-add" type="button" data-action="new-volume" data-book-id="${esc(book.id)}">\uFF0B \u5206\u5377</button>${chapters.length && !selecting ? `<button class="tree-add" type="button" data-action="batch-start" data-book-id="${esc(book.id)}">\u6279\u91CF\u9009\u62E9</button>` : ""}</div>` : ""}
       </div>
     </section>`;
   }).join("");
-  if (checked.size) {
+  if (state.extra.batchBookId) {
     const bar = document.createElement("div");
     bar.className = "batch-bar";
-    bar.innerHTML = `<span>\u5DF2\u9009 ${checked.size} \u7AE0</span><button type="button" class="link-btn" data-action="batch-move">\u79FB\u52A8\u5230\u5206\u5377</button><button type="button" class="link-btn danger" data-action="batch-delete">\u5220\u9664</button><button type="button" class="link-btn" data-action="batch-clear">\u53D6\u6D88</button>`;
+    bar.innerHTML = `<span role="status">\u5DF2\u9009 ${checked.size} \u7AE0</span><button type="button" class="link-btn" data-action="batch-move" ${checked.size ? "" : "disabled"}>\u79FB\u52A8\u5230\u5206\u5377</button><button type="button" class="link-btn danger" data-action="batch-delete" ${checked.size ? "" : "disabled"}>\u79FB\u5165\u56DE\u6536\u7AD9</button><button type="button" class="link-btn" data-action="batch-clear">\u9000\u51FA</button>`;
     els.bookList.prepend(bar);
+  }
+  if (focused?.dataset.action) {
+    const replacement = $$("[data-action]", els.bookList).find((item) => ["action", "bookId", "chapterId", "volumeId"].every((key) => item.dataset[key] === focused.dataset[key]));
+    replacement?.focus({ preventScroll: true });
   }
 }
 function shelfRecentKey() {
@@ -3078,14 +3113,18 @@ function renderWelcome() {
   if (hasChapter || activeView || !els.welcomeView) return;
   const P = state.prefs;
   const books = state.books;
-  const totalWords = books.reduce((sum, book2) => sum + (book2.wordCount || 0), 0);
-  const totalChapters = books.reduce((sum, book2) => sum + (book2.chapters?.length || 0), 0);
-  const recent = books.flatMap((book2) => (book2.chapters || []).map((chapter) => ({ ...chapter, bookId: book2.id, bookTitle: book2.title }))).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""))).slice(0, 4);
-  const book = activeBook();
-  const nextAction = !books.length ? `<button class="btn btn-primary btn-lg" data-action="new-book">\uFF0B \u5F00\u59CB\u5199\u7B2C\u4E00\u672C\u4E66</button>` : `<button class="btn btn-primary btn-lg" data-action="new-chapter" data-book-id="${esc(book?.id || books[0].id)}">\uFF0B ${book && !book.chapters?.length ? "\u5199\u4E0B\u7B2C\u4E00\u7AE0" : "\u65B0\u5EFA\u7AE0\u8282"}</button><button class="btn btn-outline" data-action="new-book">\uFF0B \u65B0\u5EFA\u4E66\u7C4D</button>`;
-  els.welcomeView.innerHTML = `<section class="welcome-hero">
-      <div class="hero-copy"><p class="eyebrow">\u5199\u4F5C\u9A7E\u9A76\u8231</p><h1>${esc(P.welcomeTitle || defaultPreferences().welcomeTitle)}</h1><p class="hero-sub">${esc(P.welcomeSubtitle || "")}</p><div class="hero-actions">${continueWritingButton()}${nextAction}</div></div>
-      <div class="hero-art" aria-hidden="true"><div class="paper one"></div><div class="paper two"></div><div class="paper three"><span class="paper-seal">\u7FCE</span><span class="paper-title">\u672A\u5B8C\u5F85\u7EED</span><span class="paper-sub">\u7FCE \xB7 \u628A\u6545\u4E8B\u5199\u4E0B\u53BB</span><span class="paper-line"></span><span class="paper-line short"></span><span class="paper-line"></span><span class="paper-cursor"></span></div><p class="art-caption">${esc(P.welcomeNote || "\u6545\u4E8B\uFF0C\u4ECE\u7B2C\u4E00\u53E5\u5F00\u59CB\u3002")}</p></div>
+  const totalWords = books.reduce((sum, book) => sum + (book.wordCount || 0), 0);
+  const totalChapters = books.reduce((sum, book) => sum + (book.chapters?.length || 0), 0);
+  const recent = books.flatMap((book) => (book.chapters || []).map((chapter) => ({ ...chapter, bookId: book.id, bookTitle: book.title }))).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""))).slice(0, 4);
+  const writable = books.filter((item) => ["owner", "editor"].includes(item.role));
+  const target = writable.find((item) => item.id === state.currentBookId) || writable[0];
+  const resume = continueWritingButton(recent);
+  const newBook = `<button class="btn ${resume || target ? "btn-outline" : "btn-primary btn-lg"}" type="button" data-action="new-book">${books.length ? "\uFF0B \u65B0\u5EFA\u4E66\u7C4D" : "\uFF0B \u5F00\u59CB\u5199\u7B2C\u4E00\u672C\u4E66"}</button>`;
+  const newChapter = target ? `<button class="btn ${resume ? "btn-outline" : "btn-primary btn-lg"}" type="button" data-action="new-chapter" data-book-id="${esc(target.id)}">\uFF0B ${target.chapters?.length ? "\u65B0\u5EFA\u7AE0\u8282" : "\u5199\u4E0B\u7B2C\u4E00\u7AE0"}</button>` : "";
+  const defaults = defaultPreferences();
+  const note = P.welcomeNote && P.welcomeNote !== defaults.welcomeNote ? `<p class="hero-sub">${esc(P.welcomeNote)}</p>` : "";
+  els.welcomeView.innerHTML = `<section class="welcome-hero welcome-hero-compact">
+      <div class="hero-copy"><h1>${esc(P.welcomeTitle || defaults.welcomeTitle)}</h1>${P.welcomeSubtitle ? `<p class="hero-sub">${esc(P.welcomeSubtitle)}</p>` : ""}${note}<div class="hero-actions">${resume}${newChapter}${newBook}</div></div>
     </section>
     ${bookshelfMarkup()}
     <div class="shelf-actions"><button class="btn btn-outline btn-sm" type="button" data-action="dashboard-config">\u81EA\u5B9A\u4E49\u9996\u9875</button></div>
@@ -3117,15 +3156,51 @@ function renderWelcome() {
     }
   }
 }
-function continueWritingButton() {
+function writingPlaceKey() {
+  return `ling.writing-place:${encodeURIComponent(cloudBookroomInfo?.address || "")}:${state.user?.id || "local"}`;
+}
+function lastWritingPlace() {
   try {
-    const saved = JSON.parse(localStorage.getItem("ling.lastPlace") || "null");
-    const book = state.books.find((item) => item.id === saved?.bookId);
-    const chapter = book?.chapters.find((item) => item.id === saved?.chapterId);
-    if (chapter) return `<button class="btn btn-outline" type="button" data-action="open-chapter" data-book-id="${esc(book.id)}" data-chapter-id="${esc(chapter.id)}">\u7EE7\u7EED\u5199\u4F5C \xB7 ${esc(chapter.title)}</button>`;
+    return JSON.parse(localStorage.getItem(writingPlaceKey()) || localStorage.getItem("ling.lastPlace") || "null");
+  } catch {
+    return null;
+  }
+}
+function writingPositionKey(chapterId) {
+  return `${writingPlaceKey()}:${chapterId}`;
+}
+var restoredWritingRuntimes = /* @__PURE__ */ new WeakSet();
+function rememberWritingPosition() {
+  const runtime = state.editorRuntime;
+  const chapterId = state.activeChapterId;
+  if (!runtime || !chapterId || els.editorView?.hidden || !restoredWritingRuntimes.has(runtime)) return;
+  const caret = runtime.getWritingPosition?.();
+  const scrollTop = Math.max(0, els.main?.scrollTop || 0);
+  try {
+    localStorage.setItem(writingPositionKey(chapterId), JSON.stringify({ caret, scrollTop, type: runtime.type }));
   } catch {
   }
-  return "";
+}
+function restoreWritingPosition(chapterId, runtime) {
+  if (state.activeChapterId !== chapterId || state.editorRuntime !== runtime) return;
+  let saved;
+  try {
+    localStorage.setItem(writingPlaceKey(), JSON.stringify({ bookId: state.chapter.bookId || state.currentBookId, chapterId }));
+    saved = JSON.parse(localStorage.getItem(writingPositionKey(chapterId)) || "null");
+  } catch {
+    return;
+  }
+  if (restoredWritingRuntimes.has(runtime)) return;
+  if (Number.isSafeInteger(saved?.caret) && saved.type === runtime.type && runtime.restoreWritingPosition?.(saved.caret) === false) return;
+  restoredWritingRuntimes.add(runtime);
+  if (els.main) els.main.scrollTop = Number.isFinite(saved?.scrollTop) ? Math.max(0, saved.scrollTop) : 0;
+}
+function continueWritingButton(recent) {
+  const saved = lastWritingPlace();
+  const book = state.books.find((item) => item.id === saved?.bookId);
+  const chapter = book?.chapters.find((item) => item.id === saved?.chapterId) || recent[0];
+  const bookId = chapter?.bookId || book?.id;
+  return chapter && bookId ? `<button class="btn btn-primary btn-lg" type="button" data-action="resume-chapter" data-book-id="${esc(bookId)}" data-chapter-id="${esc(chapter.id)}">\u7EE7\u7EED\u5199\u4F5C \xB7 ${esc(chapter.title || "\u672A\u547D\u540D\u7AE0\u8282")}</button>` : "";
 }
 function sanitizeRichHtml(input) {
   const parser = new DOMParser();
@@ -3226,8 +3301,12 @@ function exportRichFallback(format) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
   notify(format === "html" ? "\u5DF2\u5BFC\u51FA\u5BCC\u6587\u672C\u6392\u7248 HTML\uFF08\u539F\u7A3F\u4FDD\u6301\u4E0D\u53D8\uFF09\u3002" : "\u5DF2\u5BFC\u51FA\u7EAF\u6587\u672C\u526F\u672C\uFF08\u539F\u7A3F\u4FDD\u6301\u4E0D\u53D8\uFF09\u3002", { type: "success" });
 }
-function destroyEditor() {
+var chapterNavigation = null;
+function destroyEditor({ preserveNavigation = false } = {}) {
+  if (!preserveNavigation) chapterNavigation = null;
   const runtime = state.editorRuntime;
+  rememberWritingPosition();
+  clearTimeout(state.editor?.save?.timer);
   state.extra.startingEditor = null;
   teardownInspector();
   state.editorRuntime = null;
@@ -3239,194 +3318,226 @@ function destroyEditor() {
   if (els.editorShell) els.editorShell.innerHTML = "";
   if (els.peerBar) els.peerBar.innerHTML = "";
   if (els.outlinePanel) els.outlinePanel.innerHTML = "";
-  if (!runtime) return Promise.resolve();
+  return disposeEditorRuntime(runtime);
+}
+function disposeEditorRuntime(runtime) {
   try {
-    return Promise.resolve(runtime.destroy()).catch((error) => console.error(error));
+    return Promise.resolve(runtime?.destroy()).catch(console.error);
   } catch (error) {
     console.error(error);
     return Promise.resolve();
   }
 }
+async function confirmEditorDeparture(current) {
+  const editor = state.editor;
+  if (!state.editorRuntime || state.access?.canWrite === false) return true;
+  const saved = await saveCurrent({ silent: true }).catch(() => false);
+  if (!current() || state.editor !== editor) return false;
+  if (saved) return true;
+  const status = els.syncStatus?.textContent;
+  notify(status === "\u672C\u673A\u8349\u7A3F\u5F85\u540C\u6B65" ? "\u8349\u7A3F\u5DF2\u5B58\u5230\u672C\u673A\u3002\u6062\u590D\u8FDE\u63A5\u5E76\u540C\u6B65\u540E\uFF0C\u518D\u79BB\u5F00\u5F53\u524D\u7AE0\u8282\u3002" : "\u4FDD\u5B58\u5C1A\u672A\u786E\u8BA4\uFF0C\u5DF2\u4FDD\u7559\u5F53\u524D\u7AE0\u8282\u3002\u8BF7\u91CD\u8BD5\u4FDD\u5B58\u3002", { type: "error" });
+  return false;
+}
 async function openChapter(bookId, chapterId, options = {}) {
-  if (!chapterId) return;
+  if (!chapterId) return false;
+  const navigation = {};
+  chapterNavigation = navigation;
+  const current = () => chapterNavigation === navigation && !state.extra.authReloading;
   if (state.activeChapterId === chapterId && state.chapter && state.editorRuntime && !options.force) {
-    state.currentBookId = bookId;
+    state.currentBookId = state.chapter.bookId || bookId;
     state.activePluginView = null;
     renderPluginView();
     renderSidebar();
     renderWelcome();
     updateChrome();
-    return;
+    return true;
   }
-  if (state.editorRuntime) {
-    await saveCurrent({ silent: true }).catch(() => {
-    });
-  }
-  destroyEditor();
-  closeDrawer();
-  let detail;
+  let runtime = null;
+  let committed = false;
   try {
-    detail = (await api.get(`/api/chapters/${encodeURIComponent(chapterId)}`)).chapter;
-  } catch (error) {
-    notify(getErrorMessage(error), { type: "error" });
-    await refreshLibrary({ keepEditor: true });
-    return;
-  }
-  const { books } = await api.get("/api/library");
-  state.books = books;
-  const book = state.books.find((item) => item.id === bookId) || state.books.find((item) => item.chapters.some((chapter) => chapter.id === chapterId));
-  if (!book) return;
-  state.currentBookId = book.id;
-  state.activeChapterId = chapterId;
-  state.chapter = detail;
-  state.access = { role: detail.access?.role || book.role, canWrite: detail.access?.canWrite !== false };
-  trackShelfBook(book.id);
-  const provider = editorProviderFor(detail.docType);
-  const providerFingerprint = currentEditorProviderFingerprint(detail.docType);
-  const fallbackReason = !provider ? detail.docType === "rich" && state.prefs.richEditorEnabled === false ? "rich-editor-disabled" : `editor-plugin-missing:${detail.docType}` : null;
-  state.editorFallback = fallbackReason ? { chapterId, docType: detail.docType, reason: fallbackReason } : null;
-  state.editorReadOnly = state.editorFallback !== null;
-  state.activePluginView = null;
-  state.lastSavedAt = detail.updatedAt || null;
-  state.peers = [];
-  state.checkedChapters = /* @__PURE__ */ new Set();
-  localStorage.setItem("ling.lastBook", book.id);
-  localStorage.setItem("ling.lastPlace", JSON.stringify({ bookId: book.id, chapterId }));
-  renderSidebar();
-  renderWelcome();
-  renderPluginView();
-  updateChrome();
-  if (state.editorFallback) {
-    renderRichReadonlyFallback();
-    setSaveState("\u53EA\u8BFB\u4FDD\u62A4", "readonly");
-    emitAppEvent("chapter:opened", { bookId: book.id, chapterId, readOnly: true, reason: fallbackReason || state.editorFallback.reason });
-    return;
-  }
-  const editable = state.access.canWrite;
-  const startingEditor = { pluginId: provider.pluginId };
-  state.extra.startingEditor = startingEditor;
-  const mount = els.editor.cloneNode(false);
-  const current = () => state.activeChapterId === chapterId && state.extra.startingEditor === startingEditor && (!cloudPluginGoverned() || currentEditorProviderFingerprint(detail.docType) === providerFingerprint);
-  try {
-    const runtime = await provider.create({
-      chapter: detail,
-      mount,
-      user: state.user,
-      readOnly: !editable,
-      cacheScope: editorCacheScope(),
-      desktop: state.bootstrap?.desktop === true,
-      contributions: {
-        getSelectionActions: () => [{
-          key: "ling:chapter-comment",
-          label: "\u6279\u6CE8",
-          allowReadOnly: true,
-          run: ({ text }) => openChapterComments(text)
-        }, ...state.pluginHost?.getEditorSelectionActions?.() || []],
-        getSlashCommands: () => state.pluginHost?.getEditorSlashCommands?.() || [],
-        getEditorBlocks: () => state.pluginHost?.getEditorBlocks?.() || [],
-        app: () => pluginAppFacade(),
-        onError: (message) => notify(message, { type: "error" })
-      },
-      onStatus: (status) => {
-        if (state.editor?.mount !== mount && !current()) return;
-        if (status && typeof status === "object" && status.status === "reset-required") {
-          if (state.extra.resetReloading === chapterId) return;
-          state.extra.resetReloading = chapterId;
-          (async () => {
-            try {
-              await destroyEditor();
-              await clearChapterOfflineCache(chapterId);
-              notify(status.reason || "\u7AE0\u8282\u5DF2\u5728\u522B\u5904\u66F4\u65B0\uFF0C\u6B63\u5728\u91CD\u65B0\u8F7D\u5165\u2026", { type: "info" });
-              await openChapter(book.id, chapterId, { force: true });
-            } catch (error) {
-              console.error(error);
-              notify(`\u7AE0\u8282\u91CD\u65B0\u8F7D\u5165\u5931\u8D25\uFF1A${getErrorMessage(error)}`, { type: "error" });
-            } finally {
-              state.extra.resetReloading = null;
-            }
-          })();
-          return;
-        }
-        const securityMessages = {
-          "auth-required": "\u767B\u5F55\u72B6\u6001\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002",
-          "access-revoked": status?.reason || "\u4F60\u7684\u8BBF\u95EE\u6743\u9650\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u8FDB\u5165\u4E66\u623F\u3002",
-          "access-downgraded": status?.reason || "\u4F60\u7684\u6743\u9650\u5DF2\u53D8\u66F4\uFF0C\u6B63\u5728\u91CD\u65B0\u8F7D\u5165\u7AE0\u8282\u3002"
-        };
-        if (status && typeof status === "object" && securityMessages[status.status]) {
-          handleSessionInvalid(securityMessages[status.status]);
-          return;
-        }
-        const statusName = typeof status === "string" ? status : status?.status;
-        if (statusName === "connected") {
-          state.connection = "connected";
-          setSaveState("\u8FDE\u63A5\u4E2D\u2026", "syncing");
-        } else if (statusName === "connecting") {
-          if (state.connection !== "connected") setSaveState("\u6B63\u5728\u8FDE\u63A5\u2026", "syncing");
-        } else if (statusName === "disconnected") {
-          state.connection = "offline";
-          setSaveState("\u79BB\u7EBF \xB7 \u53EF\u7EE7\u7EED\u5199", "offline");
-        }
-      },
-      onSync: () => {
-        if (state.editor?.mount !== mount && !current()) return;
-        state.connection = "connected";
-        setSaveState(editable ? "\u5DF2\u540C\u6B65" : "\u53EA\u8BFB\u67E5\u770B", editable ? "saved" : "readonly");
-        state.lastSavedAt = state.lastSavedAt || nowIso();
-        updateSavedAt();
-      },
-      onPeers: (peers) => {
-        if (state.editor?.mount === mount || current()) {
-          state.peers = peers;
-          renderPeers(peers);
-        }
-      },
-      onError: (message) => notify(message, { type: "info", duration: 4200 })
-    });
-    if (!current()) {
-      runtime?.destroy();
-      return;
-    }
-    state.editorRuntime = runtime;
-    state.editor = { runtime, readOnly: !editable, chapterId, pluginId: provider.pluginId, mount };
-    state.editorReadOnly = !editable;
-    els.editor = mount;
-    els.editorShell.replaceChildren(mount);
-    renderEditorToolbar();
-    updateChrome();
-    if (state.outlineOpen) {
+    const [{ chapter: detail }, { books }] = await Promise.all([
+      api.get(`/api/chapters/${encodeURIComponent(chapterId)}`),
+      api.get("/api/library")
+    ]);
+    if (!current()) return false;
+    const book = books.find((item) => item.id === bookId && item.chapters.some((chapter) => chapter.id === chapterId)) || books.find((item) => item.chapters.some((chapter) => chapter.id === chapterId));
+    if (!book || !detail) throw new Error("\u627E\u4E0D\u5230\u76EE\u6807\u7AE0\u8282\uFF0C\u6216\u4F60\u5DF2\u7ECF\u6CA1\u6709\u8BBF\u95EE\u6743\u9650\u3002");
+    const provider = editorProviderFor(detail.docType);
+    const fingerprint2 = currentEditorProviderFingerprint(detail.docType);
+    const readOnly = detail.access?.canWrite === false;
+    const session = {
+      readOnly,
+      connection: navigator.onLine === false ? "offline" : "connecting",
+      revision: 0,
+      titleRevision: 0,
+      serverRevision: -1,
+      localRevision: -1,
+      saving: null,
+      failed: false
+    };
+    const mount = els.editor.cloneNode(false);
+    const active = () => state.editor?.mount === mount;
+    let terminal = null;
+    let peers = [];
+    let fallback = provider ? null : {
+      chapterId,
+      docType: detail.docType,
+      reason: detail.docType === "rich" && state.prefs.richEditorEnabled === false ? "rich-editor-disabled" : `editor-plugin-missing:${detail.docType}`
+    };
+    if (provider) {
+      state.extra.startingEditor = navigation;
+      navigation.pluginId = provider.pluginId;
       try {
-        await toggleOutlinePanel(true);
+        runtime = await provider.create({
+          chapter: detail,
+          mount,
+          user: state.user,
+          readOnly,
+          cacheScope: editorCacheScope(),
+          desktop: state.bootstrap?.desktop === true,
+          contributions: {
+            getSelectionActions: () => [{
+              key: "ling:chapter-comment",
+              label: "\u6279\u6CE8",
+              allowReadOnly: true,
+              run: ({ text }) => openChapterComments(text)
+            }, ...state.pluginHost?.getEditorSelectionActions?.() || []],
+            getSlashCommands: () => state.pluginHost?.getEditorSlashCommands?.() || [],
+            getEditorBlocks: () => state.pluginHost?.getEditorBlocks?.() || [],
+            app: () => pluginAppFacade(),
+            onError: (message) => {
+              if (active()) notify(message, { type: "error" });
+            }
+          },
+          onStatus(status) {
+            if (!active() && !current()) return;
+            const name = typeof status === "string" ? status : status?.status;
+            if (["reset-required", "auth-required", "access-revoked", "access-downgraded"].includes(name)) {
+              terminal = status;
+              if (!active()) return;
+              if (name !== "reset-required") {
+                handleSessionInvalid(status.reason || "\u767B\u5F55\u72B6\u6001\u6216\u7AE0\u8282\u6743\u9650\u5DF2\u53D8\u66F4\u3002");
+                return;
+              }
+              if (state.extra.resetReloading === chapterId) return;
+              state.extra.resetReloading = chapterId;
+              void (async () => {
+                try {
+                  await destroyEditor();
+                  await clearChapterOfflineCache(chapterId);
+                  notify(status.reason || "\u7AE0\u8282\u5DF2\u5728\u522B\u5904\u66F4\u65B0\uFF0C\u6B63\u5728\u91CD\u65B0\u8F7D\u5165\u2026", { type: "info" });
+                  await openChapter(book.id, chapterId, { force: true });
+                } catch (error) {
+                  notify(`\u7AE0\u8282\u91CD\u65B0\u8F7D\u5165\u5931\u8D25\uFF1A${getErrorMessage(error)}`, { type: "error" });
+                } finally {
+                  state.extra.resetReloading = null;
+                }
+              })();
+              return;
+            }
+            session.connection = name === "disconnected" ? "offline" : "connecting";
+            if (!active()) return;
+            renderChapterSaveState(session);
+            if (session.connection === "offline" && session.revision > session.serverRevision) scheduleChapterSave(session);
+          },
+          onSync() {
+            if (!active() && !current()) return;
+            session.connection = "ready";
+            if (active()) {
+              restoreWritingPosition(chapterId, runtime);
+              renderChapterSaveState(session);
+              scheduleChapterSave(session);
+            }
+          },
+          onChange() {
+            session.revision += 1;
+            session.failed = false;
+            if (active()) {
+              renderChapterSaveState(session);
+              scheduleChapterSave(session);
+            }
+          },
+          onPeers(next) {
+            peers = next;
+            if (active()) {
+              state.peers = next;
+              renderPeers(next);
+            }
+          },
+          onError(message) {
+            if (active()) notify(message, { type: "info", duration: 4200 });
+          }
+        });
       } catch (error) {
-        console.error(error);
+        if (!current()) return false;
+        if (state.editorRuntime) throw error;
+        fallback = { chapterId, docType: detail.docType, reason: "editor-runtime-error", message: getErrorMessage(error) };
       }
+      if (!current()) return false;
+      if (terminal) throw new Error(terminal.reason || "\u76EE\u6807\u7AE0\u8282\u7684\u8FDE\u63A5\u6216\u6743\u9650\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u3002");
+      if (currentEditorProviderFingerprint(detail.docType) !== fingerprint2) throw new Error("\u7F16\u8F91\u5668\u63D2\u4EF6\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u7AE0\u8282\u3002");
     }
-    if (!editable) setSaveState("\u53EA\u8BFB\u67E5\u770B", "readonly");
-    emitAppEvent("chapter:opened", { bookId: book.id, chapterId });
-  } catch (error) {
-    if (!current()) return;
-    console.error(error);
-    notify(`\u7F16\u8F91\u5668\u521D\u59CB\u5316\u5931\u8D25\uFF1A${getErrorMessage(error)}`, { type: "error", duration: 5e3 });
-    state.editorRuntime = null;
-    state.editor = null;
-    state.editorFallback = { chapterId, docType: detail.docType, reason: "editor-runtime-error", message: getErrorMessage(error) };
-    state.editorReadOnly = true;
+    if (!await confirmEditorDeparture(current) || !current()) return false;
+    if (terminal) throw new Error(terminal.reason || "\u76EE\u6807\u7AE0\u8282\u7684\u8FDE\u63A5\u6216\u6743\u9650\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u3002");
+    if (provider && currentEditorProviderFingerprint(detail.docType) !== fingerprint2) throw new Error("\u7F16\u8F91\u5668\u63D2\u4EF6\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u7AE0\u8282\u3002");
+    void destroyEditor({ preserveNavigation: true });
+    closeDrawer();
+    state.books = books;
+    state.currentBookId = book.id;
+    state.activeChapterId = chapterId;
+    state.chapter = detail;
+    state.access = { role: detail.access?.role || book.role, canWrite: !readOnly };
+    state.editorFallback = fallback;
+    state.editorReadOnly = readOnly || Boolean(fallback);
+    state.activePluginView = null;
+    state.lastSavedAt = detail.updatedAt || null;
+    state.peers = peers;
+    state.checkedChapters = /* @__PURE__ */ new Set();
+    trackShelfBook(book.id);
+    try {
+      localStorage.setItem("ling.lastBook", book.id);
+      localStorage.setItem("ling.lastPlace", JSON.stringify({ bookId: book.id, chapterId }));
+    } catch {
+    }
+    if (runtime && !fallback) {
+      state.editorRuntime = runtime;
+      state.editor = { runtime, readOnly, chapterId, pluginId: provider.pluginId, mount, save: session };
+      els.editor = mount;
+      els.editorShell.replaceChildren(mount);
+    }
+    committed = true;
+    renderSidebar();
+    renderWelcome();
+    renderPluginView();
     updateChrome();
-    renderRichReadonlyFallback();
-    setSaveState("\u53EA\u8BFB\u4FDD\u62A4", "readonly");
-    emitAppEvent("chapter:opened", { bookId: book.id, chapterId, readOnly: true, reason: "editor-runtime-error" });
+    if (fallback) {
+      renderRichReadonlyFallback();
+      setSaveState("\u53EA\u8BFB\u4FDD\u62A4", "readonly");
+    } else {
+      renderEditorToolbar();
+      renderPeers(peers);
+      renderChapterSaveState(session);
+      restoreWritingPosition(chapterId, runtime);
+      if (session.connection === "ready" || session.revision > 0) scheduleChapterSave(session);
+    }
+    if (state.outlineOpen) void toggleOutlinePanel(true).catch(console.error);
+    emitAppEvent("chapter:opened", { bookId: book.id, chapterId, readOnly: state.editorReadOnly, reason: fallback?.reason, resume: options.resume === true });
+    return true;
+  } catch (error) {
+    if (current()) notify(`\u65E0\u6CD5\u6253\u5F00\u7AE0\u8282\uFF1A${getErrorMessage(error)}`, { type: "error" });
+    return false;
   } finally {
-    if (state.extra.startingEditor === startingEditor) state.extra.startingEditor = null;
+    if (!committed) void disposeEditorRuntime(runtime);
+    if (state.extra.startingEditor === navigation) state.extra.startingEditor = null;
+    if (chapterNavigation === navigation) chapterNavigation = null;
   }
 }
-async function showWelcome({ requireSave = false } = {}) {
-  if (state.editorRuntime) {
-    const saved = await saveCurrent({ silent: true }).catch(() => false);
-    if (requireSave && !saved) {
-      notify("\u4FDD\u5B58\u5C1A\u672A\u786E\u8BA4\uFF0C\u5DF2\u4FDD\u7559\u5F53\u524D\u7AE0\u8282\u3002", { type: "error" });
-      return;
-    }
-  }
-  destroyEditor();
+async function showWelcome() {
+  const navigation = {};
+  chapterNavigation = navigation;
+  const current = () => chapterNavigation === navigation && !state.extra.authReloading;
+  if (!await confirmEditorDeparture(current) || !current()) return false;
+  void destroyEditor();
   state.activeChapterId = null;
   state.chapter = null;
   state.access = null;
@@ -3435,34 +3546,49 @@ async function showWelcome({ requireSave = false } = {}) {
   renderWelcome();
   renderPluginView();
   updateChrome();
-  if (els.syncStatus) els.syncStatus.textContent = "";
-  if (els.savedAt) els.savedAt.textContent = "";
+  setSaveState(state.connection === "connected" ? "\u5728\u7EBF" : "\u79BB\u7EBF", state.connection === "connected" ? "saved" : "offline");
+  return true;
 }
 async function saveCurrent(options = {}) {
   if (state.editorFallback) return true;
   if (!state.chapter || !state.editorRuntime) return false;
   if (state.access?.canWrite === false) return true;
-  if (state.connection !== "connected") {
-    setSaveState("\u79BB\u7EBF \xB7 \u53EF\u7EE7\u7EED\u5199", "offline");
-    return false;
+  const { runtime, save: session } = state.editor;
+  clearTimeout(session.timer);
+  let task = session.saving;
+  if (!task) {
+    const revision2 = session.revision;
+    const titleRevision2 = session.titleRevision;
+    const chapter = state.chapter;
+    task = (async () => {
+      const [bodySaved, titleSaved] = await Promise.all([
+        Promise.resolve().then(() => runtime.flush(2600)).catch(() => false),
+        saveTitle(chapter, session)
+      ]);
+      session.titleFailed = !titleSaved;
+      if (bodySaved) {
+        session.serverRevision = revision2;
+        if (state.editor?.save === session) state.lastSavedAt = nowIso();
+      } else if (session.localRevision < revision2 && typeof runtime.flushLocal === "function") {
+        const stored = await Promise.resolve().then(() => runtime.flushLocal()).catch(() => false);
+        if (stored) session.localRevision = revision2;
+      }
+      session.failed = !bodySaved && (session.connection !== "offline" || session.localRevision < revision2);
+      return { saved: bodySaved && titleSaved, revision: revision2, titleRevision: titleRevision2 };
+    })();
+    session.saving = task;
+    renderChapterSaveState(session);
   }
-  if (typeof state.editorRuntime.flush !== "function") return true;
-  setSaveState("\u6B63\u5728\u4FDD\u5B58\u2026", "syncing");
-  let ok = false;
-  try {
-    ok = await state.editorRuntime.flush(2600);
-  } catch {
-    ok = false;
+  const { saved, revision, titleRevision } = await task;
+  if (session.saving === task) session.saving = null;
+  if (state.editor?.save !== session) return false;
+  const currentRevisionSaved = saved && session.serverRevision === session.revision && !session.titleDirty;
+  renderChapterSaveState(session);
+  if (revision !== session.revision || titleRevision !== session.titleRevision) scheduleChapterSave(session);
+  if (!currentRevisionSaved && !options.silent && session.localRevision < session.revision) {
+    notify("\u4FDD\u5B58\u672A\u786E\u8BA4\u3002\u8BF7\u4FDD\u7559\u5F53\u524D\u9875\u9762\u5E76\u91CD\u8BD5\u4FDD\u5B58\u3002", { type: "error" });
   }
-  if (ok) {
-    state.lastSavedAt = nowIso();
-    setSaveState("\u5DF2\u4FDD\u5B58", "saved");
-    updateSavedAt();
-  } else {
-    setSaveState(state.connection === "connected" ? "\u4FDD\u5B58\u672A\u786E\u8BA4\uFF0C\u8BF7\u91CD\u8BD5" : "\u79BB\u7EBF \xB7 \u53EF\u7EE7\u7EED\u5199", state.connection === "connected" ? "error" : "offline");
-    if (!options.silent) notify("\u8BF7\u4FDD\u7559\u5F53\u524D\u9875\u9762\u5E76\u91CD\u8BD5\u4FDD\u5B58\u3002\u82E5\u4ECD\u5931\u8D25\uFF0C\u8BF7\u5148\u590D\u5236\u6B63\u6587\uFF0C\u518D\u68C0\u67E5\u4E66\u5E93\u548C\u78C1\u76D8\u7A7A\u95F4\u3002", { type: "error" });
-  }
-  return ok;
+  return currentRevisionSaved;
 }
 function insertIntoEditor(text, options = {}) {
   if (!state.editorRuntime || state.access?.canWrite === false) return false;
@@ -3477,22 +3603,26 @@ function insertIntoEditor(text, options = {}) {
     return false;
   }
 }
-async function saveTitle() {
-  if (!state.chapter || state.access?.canWrite === false) return;
+async function saveTitle(chapter, session) {
+  if (!session.titleDirty || state.editor?.save !== session) return true;
   const title = els.chapterTitle.value.trim();
-  if (!title) {
-    els.chapterTitle.value = state.chapter.title;
-    return;
+  if (!title || title === chapter.title) {
+    session.titleDirty = false;
+    els.chapterTitle.value = chapter.title;
+    return true;
   }
-  if (title === state.chapter.title) return;
   try {
-    const result = await api.patch(`/api/chapters/${encodeURIComponent(state.chapter.id)}`, { title });
-    if (result?.chapter) state.chapter.title = result.chapter.title;
-    notify("\u7AE0\u8282\u6807\u9898\u5DF2\u66F4\u65B0\u3002", { type: "success", duration: 1800 });
-    await refreshLibrary({ keepEditor: true });
-  } catch (error) {
-    notify(getErrorMessage(error), { type: "error" });
-    els.chapterTitle.value = state.chapter.title;
+    const result = await api.patch(`/api/chapters/${encodeURIComponent(chapter.id)}`, { title });
+    if (state.editor?.save !== session) return false;
+    chapter.title = result?.chapter?.title || title;
+    session.titleDirty = els.chapterTitle.value.trim() !== title;
+    const metadata = activeChapterMeta();
+    if (metadata) metadata.title = chapter.title;
+    renderSidebar();
+    updateChrome();
+    return true;
+  } catch {
+    return false;
   }
 }
 var toolbarTick = null;
@@ -3516,7 +3646,7 @@ function renderEditorToolbar() {
   const buttons = sorted.filter(([name]) => !hidden.has(name)).map(([name, label, title]) => `<button class="tool-btn" type="button" data-tool="${esc(name)}" title="${esc(title || TOOLBAR_META[name]?.[0] || name)}" aria-label="${esc(title || TOOLBAR_META[name]?.[0] || name)}" ${state.editorReadOnly ? "disabled" : ""}>${esc(label)}</button>`);
   const pluginActions = (state.pluginHost?.slots?.editorActions || []).filter((action) => {
     const types = action.docTypes || ["plain", "markdown", "rich"];
-    return types.includes(runtime.type) && !hidden.has(`plugin:${action.pluginId}:${action.id}`);
+    return action.location !== "chapter-menu" && types.includes(runtime.type) && !hidden.has(`plugin:${action.pluginId}:${action.id}`);
   });
   const extra = pluginActions.map((action) => `<button class="tool-btn plugin-tool-btn" type="button" data-editor-plugin="${esc(`${action.pluginId}:${action.id}`)}" title="${esc(action.title || action.label)}" ${state.editorReadOnly && !action.allowReadOnly ? "disabled" : ""}>${esc(action.label)}</button>`).join("");
   els.editorToolbar.innerHTML = buttons.join("") + (extra ? `<span class="toolbar-divider" aria-hidden="true"></span>${extra}` : "") + '<span class="toolbar-spacer" aria-hidden="true"></span>';
@@ -3785,6 +3915,7 @@ function renderStoryBoardBody() {
   };
 }
 function cleanupPanelMounts() {
+  state.extra.drawerPanel = null;
   for (const cleanup of (state.panelCleanups || []).splice(0).reverse()) {
     try {
       cleanup();
@@ -3793,33 +3924,59 @@ function cleanupPanelMounts() {
     }
   }
 }
+function setDrawerTab(tab) {
+  state.drawerTab = tab === "plugins" ? "plugins" : "tools";
+  state.drawerPanelKey = null;
+  els.drawerBody.scrollTop = 0;
+  renderDrawer();
+  focusDrawerTab();
+}
+function focusDrawerTab() {
+  $(".drawer-tab.is-active", els.drawer)?.focus({ preventScroll: true });
+}
 function openDrawer(tab = "tools", panelKey = null) {
   if (!state.user) return;
-  state.drawerOpen = true;
-  state.drawerTab = tab === "plugins" || panelKey ? "tools" : tab === "tools" ? "tools" : state.drawerTab;
-  if (tab === "plugins") state.drawerTab = "plugins";
-  if (panelKey) {
-    state.drawerTab = "tools";
-    state.drawerPanelKey = panelKey;
+  if (panelKey && openPreferredInspector(state.pluginHost?.getPanels?.().find((panel) => panel.key === panelKey))) return;
+  if (!state.drawerOpen) {
+    state.extra.drawerOpener = document.activeElement;
+    state.extra.drawerDirectoryScroll = 0;
   }
+  state.drawerOpen = true;
+  state.drawerTab = !panelKey && tab === "plugins" ? "plugins" : "tools";
+  state.drawerPanelKey = panelKey;
+  els.drawer.inert = false;
+  els.appView.inert = true;
+  id("extensions-btn")?.setAttribute("aria-expanded", "true");
   els.drawerMask.hidden = false;
   els.drawer.classList.add("is-open");
   els.drawer.setAttribute("aria-hidden", "false");
   renderDrawer();
-  setTimeout(() => els.drawerClose?.focus(), 20);
+  const initial = $("[data-tool-detail-title]", els.drawerBody) || !isMobileViewport() && $('[data-catalog-filter="query"]', els.drawerBody);
+  if (initial) initial.focus({ preventScroll: true });
+  else focusDrawerTab();
   emitAppEvent("state:changed", getStateForPlugins());
 }
-function closeDrawer() {
+function closeDrawer({ restoreFocus = false } = {}) {
   if (!state.drawerOpen && els.drawer && !els.drawer.classList.contains("is-open")) return;
+  const opener = state.extra.drawerOpener;
+  state.extra.drawerOpener = null;
   state.drawerOpen = false;
   cleanupPanelMounts();
+  state.drawerPanelKey = null;
+  els.appView.inert = state.modalOpen;
+  if (els.drawer) els.drawer.inert = true;
   els.drawer?.classList.remove("is-open");
   els.drawer?.setAttribute("aria-hidden", "true");
+  id("extensions-btn")?.setAttribute("aria-expanded", "false");
   if (els.drawerMask) {
     clearTimeout(state.drawerMaskTimer);
     state.drawerMaskTimer = setTimeout(() => {
       if (!state.drawerOpen) els.drawerMask.hidden = true;
     }, 230);
+  }
+  if (restoreFocus) {
+    const target = opener !== document.body && opener?.isConnected && opener.getClientRects?.().length ? opener : id("extensions-btn");
+    target?.focus?.({ preventScroll: true });
   }
   emitAppEvent("state:changed", getStateForPlugins());
 }
@@ -3834,6 +3991,7 @@ function pluginIcon(icon, fallback = "\u2726") {
   return esc(name);
 }
 var extensionFilters = { tools: {}, plugins: {} };
+var extensionStatuses = [["", "\u5168\u90E8\u72B6\u6001"], ["active", "\u8FD0\u884C\u4E2D"], ["disabled", "\u5DF2\u505C\u7528"], ["error", "\u6709\u5F02\u5E38"]];
 function catalogControls(items, filters, management = false) {
   const tags = extensionTags(items);
   const tag = tags.includes(filters.tag) ? filters.tag : "";
@@ -3842,7 +4000,8 @@ function catalogControls(items, filters, management = false) {
   const ordered = [...preferred.filter((value) => tags.includes(value)), ...tags.filter((value) => !preferred.includes(value))];
   const chip = (value) => `<button type="button" class="extension-chip" data-catalog-tag="${esc(value)}" aria-pressed="${value === tag}">${esc(value || "\u5168\u90E8")}</button>`;
   return `<div class="extension-filters">
-    <label>\u641C\u7D22<input type="search" data-catalog-filter="query" placeholder="\u540D\u79F0\u3001\u6807\u7B7E\u6216\u5173\u952E\u8BCD" value="${esc(filters.query || "")}"></label>
+    <label>${management ? "\u641C\u7D22\u63D2\u4EF6" : "\u641C\u7D22\u5DE5\u5177"}<input type="search" data-catalog-filter="query" placeholder="\u540D\u79F0\u3001\u6807\u7B7E\u6216\u5173\u952E\u8BCD" value="${esc(filters.query || "")}"></label>
+    ${management ? `<label>\u72B6\u6001<select data-catalog-filter="status">${extensionStatuses.map(([value, label]) => `<option value="${value}" ${value === (filters.status || "") ? "selected" : ""}>${label}</option>`).join("")}</select></label>` : ""}
     <label>\u6392\u5E8F<select data-catalog-filter="sort">${extensionSorts.filter(([value]) => management || value !== "enabled").map(([value, label]) => `<option value="${value}" ${value === (filters.sort || "default") ? "selected" : ""}>${label}</option>`).join("")}</select></label>
     <button type="button" class="btn btn-outline btn-sm" data-catalog-reset>\u6E05\u9664\u7B5B\u9009</button>
     <div class="extension-tag-picker" role="group" aria-label="\u529F\u80FD\u6807\u7B7E">${["", ...ordered.slice(0, 5)].map(chip).join("")}</div>
@@ -3865,7 +4024,9 @@ function bindCatalog(items, filters) {
     const shown = new Set(results.map((item) => item.key || item.id));
     for (const [key, card] of cards) card.hidden = !shown.has(key);
     results.forEach((item, index) => {
-      cards.get(item.key || item.id).style.order = String(index);
+      const card = cards.get(item.key || item.id);
+      const next = list.children[index];
+      if (card !== next) list.insertBefore(card, next || null);
     });
     $("[data-catalog-count]", root).textContent = `\u663E\u793A ${results.length} / ${items.length} \u9879`;
     $("[data-catalog-empty]", root).hidden = results.length > 0;
@@ -3880,7 +4041,7 @@ function bindCatalog(items, filters) {
     refresh();
   };
   $("[data-catalog-reset]", root).onclick = () => {
-    Object.assign(filters, { query: "", tag: "", sort: "default" });
+    Object.assign(filters, { query: "", tag: "", sort: "default", status: "" });
     for (const control of controls) control.value = filters[control.dataset.catalogFilter];
     refresh();
   };
@@ -3888,62 +4049,178 @@ function bindCatalog(items, filters) {
 }
 function renderDrawer() {
   if (!state.drawerOpen || !els.drawerBody) return;
-  cleanupPanelMounts();
-  for (const tab of $$(".drawer-tab", els.drawer)) tab.classList.toggle("is-active", tab.dataset.tab === state.drawerTab);
+  for (const tab of $$(".drawer-tab", els.drawer)) {
+    const active = tab.dataset.tab === state.drawerTab;
+    tab.classList.toggle("is-active", active);
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    if (active) els.drawerBody.setAttribute("aria-labelledby", tab.id);
+  }
   if (state.drawerTab === "plugins") {
+    cleanupPanelMounts();
     renderPluginManager();
     return;
   }
-  const panels = state.pluginHost?.getPanels?.() || [];
-  const header = `<p class="drawer-intro">\u8FD9\u91CC\u662F\u7531\u5DF2\u542F\u7528\u63D2\u4EF6\u63D0\u4F9B\u7684\u5199\u4F5C\u5DE5\u5177\uFF1A\u6BCF\u65E5\u7801\u5B57\u8FDB\u5EA6\u3001\u6574\u672C\u4E66\u5BFC\u51FA\u3001\u756A\u8304\u949F\u2026\u2026\u4EE5\u540E\u60F3\u52A0\u4EC0\u4E48\uFF0C\u90FD\u53EF\u4EE5\u505A\u6210\u63D2\u4EF6\u3002${state.authMode === "multi" && isAdmin() ? ' <button type="button" class="link-btn" data-drawer-action="reload-plugins">\u91CD\u65B0\u52A0\u8F7D\u63D2\u4EF6</button>' : ""}</p>`;
-  if (!panels.length) {
-    const errs = state.plugins.filter((plugin) => plugin.active && plugin.error).map((plugin) => `<p class="error-text">${esc(plugin.name)}\uFF1A${esc(plugin.error)}</p>`).join("");
-    els.drawerBody.innerHTML = `${header}<div class="drawer-empty"><strong>\u8FD8\u6CA1\u6709\u53EF\u7528\u7684\u5DE5\u5177</strong><p>\u542F\u7528\u5E26\u754C\u9762\u7684\u63D2\u4EF6\u540E\uFF0C\u5B83\u4EEC\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\u3002</p>${errs}<button class="btn btn-outline btn-sm" type="button" data-drawer-action="open-manager">\u53BB\u63D2\u4EF6\u7BA1\u7406\u770B\u770B</button></div>`;
-    return;
-  }
-  const items = panels.map((panel) => ({
-    ...state.plugins.find((plugin) => plugin.id === panel.pluginId),
-    id: panel.pluginId,
-    key: panel.key,
-    name: panel.title,
-    description: panel.description,
-    enabled: true
-  }));
-  const filters = extensionFilters.tools;
-  if (state.drawerPanelKey && !filterExtensions(items, filters).some((item) => item.key === state.drawerPanelKey)) {
-    Object.assign(filters, { query: "", tag: "" });
-  }
-  els.drawerBody.innerHTML = header + catalogControls(items, filters) + `<div class="extension-list" data-catalog-list>` + panels.map((panel, index) => `<article class="plugin-card ${state.drawerPanelKey === panel.key ? "is-highlight" : ""}" data-panel-key="${esc(panel.key)}" data-catalog-key="${esc(panel.key)}"><header class="plugin-card-head"><span class="plugin-icon" aria-hidden="true">${pluginIcon(panel.icon)}</span><div><h3>${esc(panel.title)}</h3><p>${esc(panel.description || "")}</p>${catalogBadges(items[index])}</div></header><div class="plugin-card-body" data-panel-body></div></article>`).join("") + `</div><div class="drawer-empty" data-catalog-empty hidden>\u6CA1\u6709\u5339\u914D\u7684\u5DE5\u5177\uFF0C\u8BD5\u8BD5\u6E05\u9664\u7B5B\u9009\u3002</div>`;
-  state.panelCleanups = [];
-  for (const panel of panels) {
-    const card = els.drawerBody.querySelector(`.plugin-card[data-panel-key="${CSS.escape(panel.key)}"]`);
-    const body = card?.querySelector("[data-panel-body]");
-    if (!body) continue;
-    try {
-      const plugin = state.plugins.find((item) => item.id === panel.pluginId);
-      const cleanup = panel.mount(body, { app: pluginAppFacade(), plugin: { ...plugin, id: panel.pluginId } });
-      if (typeof cleanup === "function") state.panelCleanups.push(cleanup);
-    } catch (error) {
-      console.error(error);
-      body.innerHTML = `<p class="error-text">\u8FD9\u4E2A\u9762\u677F\u52A0\u8F7D\u5931\u8D25\uFF1A${esc(getErrorMessage(error))}</p>`;
+  const panel = (state.pluginHost?.getPanels?.() || []).find((item) => item.key === state.drawerPanelKey);
+  if (panel && state.extra.drawerPanel === panel) return;
+  const returnFocus = els.drawerBody.contains(document.activeElement);
+  cleanupPanelMounts();
+  if (panel) {
+    renderDrawerTool(panel);
+    if (returnFocus) $("[data-tool-detail-title]", els.drawerBody)?.focus({ preventScroll: true });
+  } else {
+    state.drawerPanelKey = null;
+    renderDrawerDirectory();
+    if (returnFocus && !els.drawerBody.contains(document.activeElement)) {
+      ($('[data-catalog-filter="query"]', els.drawerBody) || $(".drawer-tab.is-active", els.drawer))?.focus({ preventScroll: true });
     }
   }
+}
+function drawerTools() {
+  const host = state.pluginHost;
+  const items = [];
+  const add = (item, kind, name, description, icon, keywords = []) => {
+    const plugin = state.plugins.find((entry) => entry.id === item.pluginId);
+    items.push({ ...plugin, id: item.pluginId, pluginName: plugin?.name, key: `${kind}:${item.key}`, item, kind, name, description, icon, keywords });
+  };
+  for (const panel of host?.getPanels?.() || []) add(panel, "panel", panel.title, panel.description, panel.icon);
+  for (const view of host?.getViews?.() || []) add(view, "view", view.title, view.description, view.icon);
+  for (const command of host?.getCommands?.() || []) {
+    if (command.showInTools !== true) continue;
+    try {
+      if (command.availableInTools?.(getStateForPlugins()) === false) continue;
+      add(command, "command", command.toolTitle || command.title, command.hint, command.icon, command.keywords);
+    } catch (error) {
+      console.error("[plugin tool availability]", error);
+    }
+  }
+  return items;
+}
+function renderPinnedTools() {
+  if (!els.pluginHeaderActions) return;
+  els.pluginHeaderActions.querySelectorAll("[data-pinned-tool]").forEach((button) => button.remove());
+  const tools = drawerTools();
+  for (const key of state.prefs.pinnedTools) {
+    const tool = tools.find((item) => item.key === key);
+    if (!tool) continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "top-btn plugin-header-btn";
+    button.dataset.pinnedTool = key;
+    button.title = tool.name;
+    button.textContent = tool.name;
+    els.pluginHeaderActions.append(button);
+  }
+}
+function togglePinnedTool(key, button) {
+  const tools = drawerTools();
+  const tool = tools.find((item) => item.key === key);
+  if (!tool) return;
+  const existing = state.prefs.pinnedTools;
+  const nextPinned = !existing.includes(key);
+  const pinned = nextPinned ? existing.filter((item) => tools.some((entry) => entry.key === item)) : existing;
+  if (nextPinned && pinned.length >= 2) {
+    notify("\u6700\u591A\u56FA\u5B9A\u4E24\u4E2A\u5DE5\u5177\u3002\u8BF7\u5148\u53D6\u6D88\u56FA\u5B9A\u4E00\u4E2A\u5DE5\u5177\u3002", { type: "info" });
+    return;
+  }
+  commitPreferences({ pinnedTools: nextPinned ? [...pinned, key] : pinned.filter((item) => item !== key) });
+  renderPinnedTools();
+  button.setAttribute("aria-pressed", String(nextPinned));
+  button.textContent = nextPinned ? "\u5DF2\u56FA\u5B9A" : "\u56FA\u5B9A";
+}
+function openPreferredInspector(panel) {
+  const key = panel?.inspectorId && `${panel.pluginId}:${panel.inspectorId}`;
+  if (!key || !state.activeChapterId || state.activePluginView || state.focusMode || !getPluginInspectorPanels().some((item) => item.key === key)) return false;
+  closeDrawer({ restoreFocus: true });
+  if (state.activeInspectorKey !== key) void toggleInspectorPanel(key);
+  return true;
+}
+async function openDrawerTool(key, event) {
+  const tool = drawerTools().find((item) => item.key === key);
+  if (!tool) {
+    renderDrawer();
+    return;
+  }
+  if (tool.kind === "panel") {
+    if (openPreferredInspector(tool.item)) return;
+    if (!state.drawerOpen) {
+      openDrawer("tools", tool.item.key);
+      return;
+    }
+    state.extra.drawerDirectoryScroll = els.drawerBody.scrollTop;
+    state.drawerPanelKey = tool.item.key;
+    renderDrawer();
+    $("[data-tool-detail-title]", els.drawerBody)?.focus({ preventScroll: true });
+    return;
+  }
+  closeDrawer({ restoreFocus: true });
+  try {
+    if (tool.kind === "view") await openPluginView(tool.item.key);
+    else await tool.item.run({ event, app: pluginAppFacade(), plugin: tool.item.pluginId });
+  } catch (error) {
+    notify(getErrorMessage(error), { type: "error" });
+  }
+}
+function returnToDrawerTools() {
+  const key = state.drawerPanelKey;
+  state.drawerPanelKey = null;
+  renderDrawer();
+  els.drawerBody.scrollTop = state.extra.drawerDirectoryScroll || 0;
+  const card = $(`[data-tool-key="${CSS.escape("panel:" + key)}"]`, els.drawerBody);
+  const search = $('[data-catalog-filter="query"]', els.drawerBody);
+  const target = card?.getClientRects().length ? card : search;
+  if (target) target.focus();
+  else focusDrawerTab();
+}
+function renderDrawerDirectory() {
+  const items = drawerTools();
+  els.drawerBody.className = "drawer-body extension-directory";
+  if (!items.length) {
+    els.drawerBody.innerHTML = '<div class="drawer-empty extension-empty"><strong>\u8FD8\u6CA1\u6709\u53EF\u7528\u7684\u5DE5\u5177</strong><p>\u542F\u7528\u5E26\u754C\u9762\u7684\u63D2\u4EF6\u540E\uFF0C\u5373\u53EF\u4ECE\u8FD9\u91CC\u6253\u5F00\u3002</p><button class="btn btn-outline btn-sm" type="button" data-drawer-action="open-manager">\u67E5\u770B\u63D2\u4EF6\u7BA1\u7406</button></div>';
+    return;
+  }
+  const filters = extensionFilters.tools;
+  els.drawerBody.innerHTML = catalogControls(items, filters) + `<div class="extension-list" data-catalog-list>${items.map((item) => `
+    <article class="extension-tool-card" data-catalog-key="${esc(item.key)}">
+      <button class="extension-tool-card-main" type="button" data-drawer-action="open-tool" data-tool-key="${esc(item.key)}" aria-label="${esc(item.name)}">
+        <span class="plugin-icon" aria-hidden="true">${pluginIcon(item.icon)}</span>
+        <span class="extension-tool-card-copy"><strong>${esc(item.name)}</strong>${item.description ? `<small>${esc(item.description)}</small>` : ""}</span>
+        <span class="extension-tool-card-meta" aria-hidden="true">\u203A</span>
+      </button>
+      <button class="extension-tool-pin" type="button" data-drawer-action="pin-tool" data-tool-key="${esc(item.key)}" aria-label="\u56FA\u5B9A ${esc(item.name)}" aria-pressed="${state.prefs.pinnedTools.includes(item.key)}">${state.prefs.pinnedTools.includes(item.key) ? "\u5DF2\u56FA\u5B9A" : "\u56FA\u5B9A"}</button>
+    </article>`).join("")}</div><div class="drawer-empty extension-empty" data-catalog-empty hidden>\u6CA1\u6709\u5339\u914D\u7684\u5DE5\u5177\u3002\u53EF\u4EE5\u6362\u4E2A\u5173\u952E\u8BCD\uFF0C\u6216\u6E05\u9664\u7B5B\u9009\u3002</div>`;
   bindCatalog(items, filters);
-  if (state.drawerPanelKey) {
-    const card = els.drawerBody.querySelector(".plugin-card.is-highlight");
-    if (card) requestAnimationFrame(() => {
-      try {
-        card.scrollIntoView({ block: "start", behavior: "smooth" });
-      } catch {
-        card.scrollIntoView();
-      }
-    });
+}
+function renderDrawerTool(panel) {
+  state.extra.drawerPanel = panel;
+  els.drawerBody.className = "drawer-body extension-detail";
+  els.drawerBody.innerHTML = `<div class="extension-detail-head">
+    <button class="btn btn-outline btn-sm extension-back-btn" type="button" data-drawer-action="back-tools">\u2190 \u8FD4\u56DE\u5DE5\u5177</button>
+    <h3 data-tool-detail-title tabindex="-1">${esc(panel.title)}</h3>
+    ${panel.description ? `<p>${esc(panel.description)}</p>` : ""}
+    </div><div class="extension-detail-body" data-panel-body></div>`;
+  els.drawerBody.scrollTop = 0;
+  const body = $("[data-panel-body]", els.drawerBody);
+  try {
+    const plugin = state.plugins.find((item) => item.id === panel.pluginId);
+    const result = panel.mount(body, { app: pluginAppFacade(), plugin: { ...plugin, id: panel.pluginId } });
+    const cleanup = typeof result === "function" ? result : result?.dispose?.bind(result);
+    if (cleanup) {
+      if (state.extra.drawerPanel === panel) state.panelCleanups = [cleanup];
+      else cleanup();
+    }
+  } catch (error) {
+    console.error(error);
+    body.innerHTML = `<p class="error-text" role="alert">\u8FD9\u4E2A\u9762\u677F\u52A0\u8F7D\u5931\u8D25\uFF1A${esc(getErrorMessage(error))}</p><button class="btn btn-outline btn-sm" type="button" data-drawer-action="retry-tool">\u91CD\u8BD5</button>`;
   }
 }
 function renderPluginManager() {
+  els.drawerBody.className = "drawer-body extension-manager";
   const plugins = state.plugins || [];
   const archived = state.archivedPlugins || [];
   const canManage = isAdmin();
+  const focusBefore = document.activeElement;
+  const previousToggle = els.drawerBody.contains(focusBefore) ? focusBefore.dataset?.pluginToggle : void 0;
   const caps = (plugin) => {
     const items = [];
     const c = plugin.capabilities || {};
@@ -3986,6 +4263,11 @@ function renderPluginManager() {
     }
     list.insertAdjacentHTML("afterend", '<div class="drawer-empty" data-catalog-empty hidden>\u6CA1\u6709\u5339\u914D\u7684\u63D2\u4EF6\uFF0C\u8BD5\u8BD5\u6E05\u9664\u7B5B\u9009\u3002</div>');
     bindCatalog(plugins, filters);
+  }
+  if (previousToggle) {
+    const next = $(`[data-plugin-toggle="${CSS.escape(previousToggle)}"]`, els.drawerBody);
+    if (next?.getClientRects().length) next.focus({ preventScroll: true });
+    else $('[data-catalog-filter="status"]', els.drawerBody)?.focus({ preventScroll: true });
   }
 }
 function clearCloudPluginContributions(next = []) {
@@ -4186,8 +4468,10 @@ function disposeModalPlugin() {
   }
 }
 function openModal({ title, body = "", submitLabel = "\u4FDD\u5B58", cancelLabel = "\u53D6\u6D88", onSubmit = null, onAction = null, wide = false, hideActions = false, submitClass = "btn-primary", modalClass = "", pluginId = null, cleanup = null }) {
+  const opener = modalSession?.opener || document.activeElement;
   disposeModalPlugin();
-  modalSession = { pending: false, pluginId, cleanup };
+  const session = { pending: false, pluginId, cleanup, opener };
+  modalSession = session;
   state.modalOpen = true;
   state.modalSubmit = onSubmit;
   state.modalOnAction = onAction;
@@ -4204,13 +4488,17 @@ function openModal({ title, body = "", submitLabel = "\u4FDD\u5B58", cancelLabel
   els.modal.className = `modal${wide ? " wide" : ""}${modalClass ? ` ${modalClass}` : ""}`;
   els.modal.hidden = false;
   els.modalMask.hidden = false;
+  els.appView.inert = true;
+  if (state.drawerOpen) els.drawer.inert = true;
   requestAnimationFrame(() => {
-    const first = els.modalBody.querySelector('input:not([type="hidden"]):not([disabled]),textarea:not([disabled]),select:not([disabled])');
-    if (first) first.focus();
+    if (modalSession !== session) return;
+    const first = overlayFocusables(els.modalBody).find((item) => item.matches("input, textarea, select"));
+    (first || $('[data-modal-action="cancel"]', els.modal) || els.modalClose)?.focus({ preventScroll: true });
   });
 }
-function closeModal() {
+function closeModal({ restoreFocus = true } = {}) {
   if (!state.modalOpen) return;
+  const opener = modalSession?.opener;
   disposeModalPlugin();
   modalSession = null;
   state.modalOpen = false;
@@ -4225,6 +4513,21 @@ function closeModal() {
   els.modalBody.onsubmit = null;
   els.modalBody.innerHTML = "";
   els.modalActions.innerHTML = "";
+  els.appView.inert = state.drawerOpen;
+  if (state.drawerOpen) els.drawer.inert = false;
+  if (!restoreFocus) return;
+  if (opener !== document.body && opener?.isConnected && opener.getClientRects?.().length && !opener.closest("[inert]")) {
+    opener.focus({ preventScroll: true });
+  } else if (state.drawerOpen) {
+    focusDrawerTab();
+  } else if (state.editorRuntime?.focus) {
+    state.editorRuntime.focus();
+  } else {
+    els.menuBtn?.focus({ preventScroll: true });
+  }
+}
+function overlayFocusables(root) {
+  return $$('button, input, select, textarea, a[href], [tabindex], [contenteditable="true"]', root).filter((element) => element.tabIndex >= 0 && !element.disabled && element.getClientRects().length && !element.closest('[inert], [aria-hidden="true"]'));
 }
 async function submitModal(event) {
   event?.preventDefault?.();
@@ -4261,6 +4564,8 @@ function confirmDialog({ title = "\u8BF7\u786E\u8BA4", message, confirmLabel = "
   });
 }
 function closeContextMenu() {
+  state.extra.contextMenuTrigger?.setAttribute("aria-expanded", "false");
+  state.extra.contextMenuTrigger = null;
   if (state.menuEl) {
     state.menuEl.remove();
     state.menuEl = null;
@@ -4268,10 +4573,15 @@ function closeContextMenu() {
   document.removeEventListener("pointerdown", menuOutside, true);
 }
 function menuOutside(event) {
-  if (state.menuEl && !state.menuEl.contains(event.target)) closeContextMenu();
+  if (state.menuEl && !state.menuEl.contains(event.target) && !state.extra.contextMenuTrigger?.contains(event.target)) closeContextMenu();
 }
 function openContextMenu(trigger, items) {
+  if (state.menuEl && state.extra.contextMenuTrigger === trigger) {
+    closeContextMenu();
+    return;
+  }
   closeContextMenu();
+  closePluginMenu();
   const list = items.filter(Boolean);
   const menu = document.createElement("div");
   menu.className = "context-menu";
@@ -4279,6 +4589,8 @@ function openContextMenu(trigger, items) {
   menu.innerHTML = list.map((item, index) => item.sep ? "<hr>" : `<button type="button" role="menuitem" class="${item.danger ? "danger" : ""}" data-menu-index="${index}">${esc(item.label)}</button>`).join("");
   document.body.appendChild(menu);
   state.menuEl = menu;
+  state.extra.contextMenuTrigger = trigger;
+  trigger.setAttribute("aria-expanded", "true");
   const rect = trigger.getBoundingClientRect();
   menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, rect.left))}px`;
   menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, rect.bottom + 4))}px`;
@@ -4288,41 +4600,90 @@ function openContextMenu(trigger, items) {
     const item = list[Number(button.dataset.menuIndex)];
     closeContextMenu();
     if (!item?.run) return;
+    trigger.focus({ preventScroll: true });
     try {
       await item.run();
     } catch (error) {
       notify(getErrorMessage(error), { type: "error" });
     }
   });
+  const buttons = $$('[role="menuitem"]', menu);
+  buttons[0]?.focus();
+  menu.addEventListener("keydown", (event) => {
+    const index = buttons.indexOf(document.activeElement);
+    const next = { ArrowDown: (index + 1) % buttons.length, ArrowUp: (index - 1 + buttons.length) % buttons.length, Home: 0, End: buttons.length - 1 }[event.key];
+    if (next === void 0) return;
+    event.preventDefault();
+    buttons[next]?.focus();
+  });
   setTimeout(() => document.addEventListener("pointerdown", menuOutside, true), 0);
+}
+function openWorkspaceMenu(trigger) {
+  const invoke = (idValue) => () => id(idValue)?.click();
+  const chapters = state.chapter && !state.activePluginView;
+  openContextMenu(trigger, [
+    state.books.length && { label: "\u5168\u6587\u67E5\u627E", run: invoke("search-btn") },
+    activeBook() && { label: "\u5927\u7EB2\u4E0E\u5361\u7247", run: invoke(chapters ? "chapter-outline-btn" : "outline-btn") },
+    chapters && canEdit() && { label: "\u5386\u53F2\u7248\u672C", run: invoke("history-btn") },
+    chapters && { label: "\u534F\u4F5C\u5BA1\u9605", run: invoke("chapter-review-btn") },
+    chapters && !els.convertBtn?.disabled && { label: "\u8F6C\u6362\u7AE0\u8282\u683C\u5F0F", run: invoke("convert-btn") },
+    chapters && { label: "\u4E13\u6CE8\u5199\u4F5C", run: invoke("focus-btn") },
+    ...(state.pluginHost?.getMenuItems?.() || []).map((item) => ({ label: item.label, run: () => item.onClick({ event: null, app: pluginAppFacade(), plugin: item.pluginId }) })),
+    { sep: true },
+    activeBook() && { label: "\u6210\u5458\u4E0E\u6743\u9650", run: invoke("members-btn") },
+    { label: "\u56DE\u6536\u7AD9", run: invoke("trash-btn") },
+    isAdmin() && { label: "\u7BA1\u7406\u4E66\u623F", run: invoke("admin-btn") },
+    { label: "\u5207\u6362\u4E3B\u9898", run: invoke("theme-btn") },
+    { label: "\u754C\u9762\u4E0E\u6392\u7248", run: invoke("layout-btn") },
+    { label: "\u547D\u4EE4\u9762\u677F", run: () => openPalette() }
+  ]);
 }
 function openBookForm(book = null) {
   const editing = Boolean(book);
-  const docTypes = book?.chapters?.length ? "disabled" : "";
+  const firstBook = !editing && !state.books.length;
+  const lockType = Boolean(book?.chapters?.length);
+  const defaultType = book?.docType || state.prefs.editorDefault || "markdown";
+  const options = `<label class="field-label">\u4F5C\u8005 <small>\u9009\u586B</small><input name="author" type="text" maxlength="80" value="${esc(book?.author || "")}" placeholder="\u7B14\u540D\u6216\u771F\u540D"></label>
+    <label class="field-label">\u7B80\u4ECB <small>\u9009\u586B</small><textarea name="description" rows="3" maxlength="2000" placeholder="\u6545\u4E8B\u6897\u6982">${esc(book?.description || "")}</textarea></label>
+    <label class="field-label">\u9ED8\u8BA4\u5199\u4F5C\u683C\u5F0F<select name="docType" ${lockType ? "disabled" : ""}>${["plain", "markdown", "rich"].map((type) => `<option value="${type}" ${type === defaultType ? "selected" : ""}>${esc(docTypeLabel(type))}</option>`).join("")}</select></label>`;
   openModal({
     title: editing ? "\u7F16\u8F91\u4E66\u7C4D\u4FE1\u606F" : "\u65B0\u5EFA\u4E00\u672C\u4E66",
-    submitLabel: editing ? "\u4FDD\u5B58\u4FEE\u6539" : "\u5EFA\u7ACB\u4E66\u7C4D",
-    body: `<p class="hint-text">${editing ? "\u4E66\u540D\u3001\u4F5C\u8005\u4E0E\u7B80\u4ECB\u90FD\u53EF\u4EE5\u968F\u65F6\u56DE\u6765\u4FEE\u6539\u3002" : "\u5148\u7ED9\u6545\u4E8B\u4E00\u4E2A\u540D\u5B57\uFF0C\u4E4B\u540E\u968F\u65F6\u53EF\u4EE5\u4FEE\u6539\u3002"}</p>
-      <form id="modal-form" class="form-stack"><label class="field-label">\u4E66\u540D<input name="title" type="text" maxlength="120" required value="${esc(book?.title || "")}" placeholder="\u4F8B\u5982\uFF1A\u6F6E\u6C50\u6765\u4FE1"></label>
-      <label class="field-label">\u4F5C\u8005 <small>\u9009\u586B</small><input name="author" type="text" maxlength="80" value="${esc(book?.author || "")}" placeholder="\u7B14\u540D\u6216\u771F\u540D"></label>
-      <label class="field-label">\u7B80\u4ECB <small>\u9009\u586B</small><textarea name="description" rows="3" maxlength="2000" placeholder="\u4E00\u53E5\u8BDD\uFF0C\u6216\u4E00\u6BB5\u6545\u4E8B\u6897\u6982\u3002">${esc(book?.description || "")}</textarea></label>
-      <label class="field-label">\u9ED8\u8BA4\u5199\u4F5C\u683C\u5F0F<select name="docType" ${docTypes}><option value="plain" ${(book?.docType || state.prefs.editorDefault) === "plain" ? "selected" : ""}>\u7EAF\u6587\u672C \xB7 \u4E0D\u5E26\u6807\u8BB0\u7684\u7B80\u6D01\u5199\u4F5C</option><option value="markdown" ${(book?.docType || state.prefs.editorDefault) === "markdown" || !book && !["plain", "rich"].includes(state.prefs.editorDefault) ? "selected" : ""}>Markdown \xB7 \u5E26\u683C\u5F0F\u6807\u8BB0\u7684\u5199\u4F5C</option><option value="rich" ${(book?.docType || state.prefs.editorDefault) === "rich" ? "selected" : ""}>\u5BCC\u6587\u672C \xB7 \u6240\u89C1\u5373\u6240\u5F97\u6392\u7248</option></select>${docTypes ? "<small>\u5DF2\u6709\u7AE0\u8282\u7684\u4E66\u7C4D\u4E0D\u80FD\u76F4\u63A5\u6539\u9ED8\u8BA4\u683C\u5F0F\uFF1B\u53EF\u4EE5\u9010\u7AE0\u8F6C\u6362\u3002</small>" : "<small>\u65B0\u5EFA\u7AE0\u8282\u4F1A\u6CBF\u7528\u8FD9\u4E2A\u683C\u5F0F\uFF0C\u4ECD\u53EF\u9010\u7AE0\u9009\u62E9\u3002</small>"}</label><div class="form-error" hidden></div></form>`,
+    submitLabel: editing ? "\u4FDD\u5B58\u4FEE\u6539" : firstBook ? "\u5F00\u59CB\u5199\u4F5C" : "\u5EFA\u7ACB\u4E66\u7C4D",
+    body: `<form id="modal-form" class="form-stack"><label class="field-label">\u4E66\u540D<input name="title" type="text" maxlength="120" required value="${esc(book?.title || "")}" placeholder="\u4F8B\u5982\uFF1A\u6F6E\u6C50\u6765\u4FE1"></label>
+      ${editing ? options : `<details class="writing-form-options"><summary>\u4F5C\u8005\u3001\u7B80\u4ECB\u4E0E\u9ED8\u8BA4\u683C\u5F0F</summary><div class="form-stack">${options}</div></details>`}
+      <div class="form-error" hidden></div></form>`,
     onSubmit: async () => {
-      const form = els.modalBody.querySelector("form");
-      const data = formToObject(form);
+      const data = formToObject(els.modalBody.querySelector("form"));
       if (!data.title) throw new Error("\u8BF7\u586B\u5199\u4E66\u540D");
+      const details = { title: data.title, author: data.author, description: data.description };
       if (editing) {
-        await api.patch(`/api/books/${encodeURIComponent(book.id)}`, { title: data.title, author: data.author, description: data.description });
+        await api.patch(`/api/books/${encodeURIComponent(book.id)}`, details);
         await refreshLibrary({ bookId: book.id, keepEditor: true });
         notify("\u4E66\u7C4D\u8D44\u6599\u5DF2\u66F4\u65B0\u3002");
-      } else {
-        const result = await api.post("/api/books", { title: data.title, author: data.author, description: data.description, docType: data.docType || "markdown" });
-        const created = result.book;
-        const first = created.chapters?.[0]?.id || null;
-        notify(first ? `\u300A${created.title}\u300B\u5DF2\u7ECF\u5EFA\u7ACB\uFF0C\u7B2C\u4E00\u7AE0\u7B49\u4F60\u8D77\u540D\u3002` : `\u300A${created.title}\u300B\u5DF2\u7ECF\u5EFA\u7ACB\u3002`);
-        await refreshLibrary({ bookId: created.id, chapterId: first });
+        return;
       }
+      const { book: created } = await api.post("/api/books", { ...details, docType: data.docType || defaultType });
+      let chapterId = created.chapters?.[0]?.id || null;
+      let firstChapterError = null;
+      if (firstBook && !chapterId) {
+        try {
+          const { chapter } = await api.post(`/api/books/${encodeURIComponent(created.id)}/chapters`, {});
+          chapterId = chapter.id;
+        } catch (error) {
+          firstChapterError = error;
+        }
+      }
+      closeModal();
+      await refreshLibrary({ bookId: created.id, chapterId });
+      if (chapterId) focusChapterBody(chapterId);
+      else if (firstChapterError) notify(`\u4E66\u7C4D\u5DF2\u521B\u5EFA\u3002\u672A\u80FD\u6253\u5F00\u7B2C\u4E00\u7AE0\uFF1A${getErrorMessage(firstChapterError)}`, { type: "error" });
+      else notify(`\u300A${created.title}\u300B\u5DF2\u7ECF\u5EFA\u7ACB\u3002`);
     }
+  });
+}
+function focusChapterBody(chapterId) {
+  requestAnimationFrame(() => {
+    if (state.activeChapterId === chapterId && !state.modalOpen && canEdit()) state.editorRuntime?.focus?.();
   });
 }
 function openChapterForm({ bookId = state.currentBookId, volumeId = void 0, chapter = null } = {}) {
@@ -4333,14 +4694,18 @@ function openChapterForm({ bookId = state.currentBookId, volumeId = void 0, chap
     return;
   }
   const volumes = book.volumes || [];
-  const selectedVolume = volumeId === void 0 ? chapter?.volumeId || "" : volumeId || "";
+  const activeVolume = state.chapter?.bookId === book.id ? state.chapter.volumeId : null;
+  const volume = volumeId === void 0 ? chapter?.volumeId ?? (!chapter ? activeVolume : null) : volumeId;
+  const selectedVolume = volumes.some((item) => item.id === volume) ? volume : "";
+  const defaultType = book.defaultDocType || book.docType || "markdown";
+  const options = `<label class="field-label">\u6240\u5C5E\u5206\u5377<select name="volumeId"><option value="">\u4E0D\u653E\u8FDB\u5206\u5377</option>${volumes.map((item) => `<option value="${esc(item.id)}" ${selectedVolume === item.id ? "selected" : ""}>${esc(item.title)}</option>`).join("")}</select></label>
+    <label class="field-label">\u6807\u7B7E <small>\u7528\u9017\u53F7\u6216\u7A7A\u683C\u5206\u9694</small><input name="tags" type="text" value="${esc((chapter?.tags || []).join("\uFF0C"))}" placeholder="\u4F8B\u5982\uFF1A\u4E3B\u7EBF\uFF0C\u96E8\u591C"></label>
+    ${chapter ? "" : `<label class="field-label">\u5199\u4F5C\u683C\u5F0F<select name="docType">${["plain", "markdown", "rich"].map((type) => `<option value="${type}" ${type === defaultType ? "selected" : ""}>${esc(docTypeLabel(type))}</option>`).join("")}</select></label>`}`;
   openModal({
     title: chapter ? "\u7F16\u8F91\u7AE0\u8282\u4FE1\u606F" : "\u65B0\u5EFA\u7AE0\u8282",
-    submitLabel: chapter ? "\u4FDD\u5B58\u4FEE\u6539" : "\u521B\u5EFA\u7AE0\u8282",
+    submitLabel: chapter ? "\u4FDD\u5B58\u4FEE\u6539" : "\u521B\u5EFA\u5E76\u5199\u4F5C",
     body: `<form id="modal-form" class="form-stack"><label class="field-label">\u7AE0\u8282\u6807\u9898<input name="title" type="text" maxlength="160" required value="${esc(chapter?.title || "")}" placeholder="\u4F8B\u5982\uFF1A\u7B2C\u4E00\u7AE0 \u6F6E\u8D77"></label>
-      <label class="field-label">\u6240\u5C5E\u5206\u5377<select name="volumeId"><option value="">\u4E0D\u653E\u8FDB\u5206\u5377</option>${volumes.map((volume) => `<option value="${esc(volume.id)}" ${selectedVolume === volume.id ? "selected" : ""}>${esc(volume.title)}</option>`).join("")}</select></label>
-      <label class="field-label">\u6807\u7B7E <small>\u7528\u9017\u53F7\u6216\u7A7A\u683C\u5206\u9694</small><input name="tags" type="text" value="${esc((chapter?.tags || []).join("\uFF0C"))}" placeholder="\u4F8B\u5982\uFF1A\u4E3B\u7EBF\uFF0C\u96E8\u591C"></label>
-      ${chapter ? "" : `<label class="field-label">\u5199\u4F5C\u683C\u5F0F<select name="docType">${["plain", "markdown", "rich"].map((value) => `<option value="${value}" ${book.docType === value ? "selected" : ""}>${docTypeLabel(value)}${value === "plain" ? " \xB7 \u4E0D\u5E26\u6807\u8BB0" : value === "markdown" ? " \xB7 \u5E26\u8BED\u6CD5\u9AD8\u4EAE\u4E0E\u5FEB\u6377\u7F16\u8F91" : " \xB7 \u6240\u89C1\u5373\u6240\u5F97\u6392\u7248"}</option>`).join("")}</select></label>`}
+      ${chapter ? options : `<details class="writing-form-options"><summary>\u5206\u5377\u3001\u6807\u7B7E\u4E0E\u5199\u4F5C\u683C\u5F0F</summary><div class="form-stack">${options}</div></details>`}
       <div class="form-error" hidden></div></form>`,
     onSubmit: async () => {
       const data = formToObject(els.modalBody.querySelector("form"));
@@ -4348,16 +4713,14 @@ function openChapterForm({ bookId = state.currentBookId, volumeId = void 0, chap
       const payload = { title: data.title, tags: parseLines(data.tags), volumeId: data.volumeId || null };
       if (chapter) {
         await api.patch(`/api/chapters/${encodeURIComponent(chapter.id)}`, payload);
-        if (state.activeChapterId === chapter.id) {
-          await refreshLibrary({ bookId: book.id, keepEditor: true });
-        } else await refreshLibrary({ bookId: book.id, keepEditor: true });
+        await refreshLibrary({ bookId: book.id, keepEditor: true });
         notify("\u7AE0\u8282\u8D44\u6599\u5DF2\u66F4\u65B0\u3002");
       } else {
-        payload.docType = data.docType || "markdown";
-        const result = await api.post(`/api/books/${encodeURIComponent(book.id)}/chapters`, payload);
-        await waitForCollaborationReady();
-        await refreshLibrary({ bookId: book.id, chapterId: result.chapter.id });
-        notify(`\u5DF2\u65B0\u5EFA\u300A${result.chapter.title}\u300B\uFF0C\u5F00\u59CB\u5199\u5427\u3002`);
+        const { chapter: created } = await api.post(`/api/books/${encodeURIComponent(book.id)}/chapters`, { ...payload, docType: data.docType || defaultType });
+        closeModal();
+        await refreshLibrary({ bookId: book.id, chapterId: created.id });
+        if (state.activeChapterId === created.id) focusChapterBody(created.id);
+        else notify(`\u300A${created.title}\u300B\u5DF2\u521B\u5EFA\uFF0C\u53EF\u4ECE\u7AE0\u8282\u76EE\u5F55\u6253\u5F00\u3002`, { type: "info" });
       }
     }
   });
@@ -4484,11 +4847,14 @@ function openBookMenu(bookId, trigger) {
     { label: "\u6210\u5458\u4E0E\u6743\u9650", run: () => openMembersModal(bookId) },
     book.role === "owner" && { label: "\u63D2\u4EF6\u8BBF\u95EE\u6388\u6743\u2026", run: () => openBookPluginAccessModal(bookId) },
     { label: "\u5BFC\u51FA\u8FD9\u672C\u4E66\u2026", run: async () => {
+      if (!(state.pluginHost?.getPanels?.() || []).some((panel) => panel.key === "export-book:export")) {
+        notify("\u8BF7\u5148\u5728\u63D2\u4EF6\u7BA1\u7406\u4E2D\u542F\u7528\u300C\u5BFC\u51FA\u5168\u4E66\u300D\u3002", { type: "info" });
+        return;
+      }
       await saveCurrent({ silent: true });
       state.currentBookId = bookId;
       renderSidebar();
-      openDrawer("tools");
-      notify("\u5728\u6269\u5C55\u4E2D\u5FC3\u91CC\u9009\u62E9\u5BFC\u51FA\u683C\u5F0F\u5373\u53EF\u3002", { type: "info" });
+      openDrawer("tools", "export-book:export");
     } },
     book.role === "owner" && { sep: true },
     book.role === "owner" && { label: "\u79FB\u5165\u56DE\u6536\u7AD9", danger: true, run: () => confirmDeleteBook(book) }
@@ -4538,10 +4904,19 @@ function openChapterMenu(bookId, chapterId, trigger) {
   const editable = ["owner", "editor"].includes(book.role);
   const list = book.chapters || [];
   const index = list.findIndex((item) => item.id === chapterId);
+  const pluginActions = (state.pluginHost?.slots?.editorActions || []).filter((action) => action.location === "chapter-menu" && action.docTypes.includes(chapter.docType || "markdown") && (editable || action.allowReadOnly)).map((action) => ({
+    label: action.label,
+    async run(event) {
+      if (state.activeChapterId !== chapterId) await openChapter(bookId, chapterId);
+      if (state.activeChapterId !== chapterId || !action.allowReadOnly && state.editorReadOnly) return;
+      await action.run({ event, app: pluginAppFacade(), plugin: action.pluginId });
+    }
+  }));
   openContextMenu(trigger, [
     { label: "\u6253\u5F00\u7AE0\u8282", run: async () => {
       await openChapter(bookId, chapterId);
     } },
+    ...pluginActions,
     editable && { label: "\u91CD\u547D\u540D / \u8BBE\u7F6E\u6807\u7B7E\u2026", run: () => openChapterForm({ bookId, chapter }) },
     editable && { sep: true },
     editable && { label: "\u4E0A\u79FB\u4E00\u4F4D", run: index > 0 ? () => reorderChapterBy(bookId, chapterId, -1) : null },
@@ -4703,7 +5078,7 @@ async function openTrashModal() {
   };
   renderList();
 }
-async function openSearch(initial = "") {
+async function openSearch(initial = "", filters = null) {
   openModal({
     title: "\u5168\u6587\u641C\u7D22",
     wide: true,
@@ -4713,6 +5088,10 @@ async function openSearch(initial = "") {
   const input = els.modalBody.querySelector("#global-search-input");
   const bookSelect = els.modalBody.querySelector("#global-search-book");
   const typeSelect = els.modalBody.querySelector("#global-search-type");
+  if (filters) {
+    bookSelect.value = filters.bookId;
+    typeSelect.value = filters.docType;
+  }
   const replaceInput = els.modalBody.querySelector("#global-replace-input");
   const replaceBtn = els.modalBody.querySelector("#global-replace-btn");
   let seq = 0;
@@ -4722,6 +5101,7 @@ async function openSearch(initial = "") {
     const summary = els.modalBody.querySelector("#global-search-summary");
     const results = els.modalBody.querySelector("#search-results");
     if (!results) return;
+    const my = ++seq;
     const tags = [];
     let q = raw;
     q = q.replace(/(?:^|\s)tag:([^\s]+)/g, (_, tag) => {
@@ -4735,7 +5115,6 @@ async function openSearch(initial = "") {
       if (replaceBtn) replaceBtn.disabled = true;
       return;
     }
-    const my = ++seq;
     summary.textContent = "\u6B63\u5728\u7FFB\u627E\u4E66\u7A3F\u2026";
     const params = new URLSearchParams();
     if (q) params.set("q", q);
@@ -4744,7 +5123,7 @@ async function openSearch(initial = "") {
     if (tags.length) params.set("tags", tags.join(","));
     try {
       const data = await api.get(`/api/search?${params.toString()}`);
-      if (my !== seq) return;
+      if (my !== seq || !results.isConnected) return;
       lastSearch = { q, tags, bookId: bookSelect.value || void 0, docType: typeSelect.value || void 0, total: data.total };
       if (replaceBtn) replaceBtn.disabled = !data.total;
       summary.textContent = data.total ? `\u627E\u5230 ${data.total} \u4E2A\u7AE0\u8282${data.limited ? "\uFF08\u53EA\u663E\u793A\u524D\u9762\u4E00\u90E8\u5206\uFF09" : ""}\uFF0C\u5171 ${data.results.reduce((sum, hit) => sum + (hit.occurrences || 0), 0)} \u5904\u547D\u4E2D\u3002` : "\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u7AE0\u8282\uFF0C\u6362\u4E2A\u5173\u952E\u8BCD\u8BD5\u8BD5\u3002";
@@ -4783,16 +5162,16 @@ async function openSearch(initial = "") {
       const replacement = replaceInput.value;
       const targetBook = state.books.find((book) => book.id === lastSearch.bookId);
       const scope = targetBook ? `\u300A${targetBook.title}\u300B` : "\u5168\u90E8\u4E66\u7C4D";
-      const filters = { ...lastSearch };
+      const filters2 = { ...lastSearch };
       confirmDialog({
         title: "\u6279\u91CF\u66FF\u6362\u6B63\u6587",
         confirmLabel: "\u786E\u8BA4\u5168\u90E8\u66FF\u6362",
         danger: false,
         message: `\u5C06\u5728${scope}\u7B26\u5408\u5F53\u524D\u7B5B\u9009\u6761\u4EF6\u3001\u4E14\u4F60\u6709\u7F16\u8F91\u6743\u9650\u7684\u7AE0\u8282\u4E2D\uFF0C\u628A\u300C${query}\u300D\u66FF\u6362\u4E3A\u300C${replacement || "\uFF08\u7A7A\uFF09"}\u300D\u3002
 
-\u5F53\u524D\u547D\u4E2D ${filters.total} \u4E2A\u7AE0\u8282\uFF1B\u8FD9\u53EA\u662F\u6B63\u6587\u6587\u5B57\u66FF\u6362\uFF0C\u4E0D\u6539\u7AE0\u8282\u6807\u9898\u3002\u6BCF\u7AE0\u6539\u52A8\u524D\u90FD\u4F1A\u81EA\u52A8\u4FDD\u5B58\u4E00\u4EFD\u5386\u53F2\u5FEB\u7167\uFF0C\u53EF\u968F\u65F6\u6062\u590D\u3002`,
+\u5F53\u524D\u547D\u4E2D ${filters2.total} \u4E2A\u7AE0\u8282\uFF1B\u8FD9\u53EA\u662F\u6B63\u6587\u6587\u5B57\u66FF\u6362\uFF0C\u4E0D\u6539\u7AE0\u8282\u6807\u9898\u3002\u6BCF\u7AE0\u6539\u52A8\u524D\u90FD\u4F1A\u81EA\u52A8\u4FDD\u5B58\u4E00\u4EFD\u5386\u53F2\u5FEB\u7167\uFF0C\u53EF\u968F\u65F6\u6062\u590D\u3002`,
         onConfirm: async () => {
-          const result = await api.post("/api/search/replace", { query: filters.q, replacement, bookId: filters.bookId, docType: filters.docType, tags: filters.tags });
+          const result = await api.post("/api/search/replace", { query: filters2.q, replacement, bookId: filters2.bookId, docType: filters2.docType, tags: filters2.tags });
           let reloadWarning = "";
           try {
             await hardReloadLibrary();
@@ -4803,7 +5182,7 @@ async function openSearch(initial = "") {
           const skipped = result.skipped?.length || 0;
           notify(`\u5DF2\u66FF\u6362 ${result.totalReplaced} \u5904\uFF0C\u6D89\u53CA ${result.chapters.length} \u7AE0\u3002${skipped ? `\u53E6\u6709 ${skipped} \u7AE0\u5DF2\u8DF3\u8FC7\u3002` : ""}${reloadWarning}`, { type: skipped || reloadWarning ? "info" : "success" });
           setTimeout(() => {
-            openSearch(filters.q).catch((error) => notify(getErrorMessage(error), { type: "error" }));
+            openSearch(filters2.q).catch((error) => notify(getErrorMessage(error), { type: "error" }));
           }, 30);
         }
       });
@@ -4811,8 +5190,19 @@ async function openSearch(initial = "") {
     }
     const hit = event.target.closest("[data-search-book]");
     if (!hit) return;
-    closeModal();
-    await openChapter(hit.dataset.searchBook, hit.dataset.searchChapter);
+    const { searchBook, searchChapter } = hit.dataset;
+    const previous = { query: input.value, bookId: bookSelect.value, docType: typeSelect.value, chapterId: searchChapter };
+    const match = lastSearch?.q;
+    closeModal({ restoreFocus: false });
+    await openChapter(searchBook, searchChapter);
+    if (state.activeChapterId !== searchChapter || state.activePluginView) {
+      await openSearch(previous.query, previous);
+      return;
+    }
+    state.extra.searchReturn = previous;
+    els.returnSearchBtn.hidden = false;
+    state.editorRuntime?.focus?.();
+    if (match) state.editorRuntime?.revealTextMatch?.(match);
   };
   if (initial) run();
   else requestAnimationFrame(() => input.focus());
@@ -5072,7 +5462,7 @@ async function waitForCollaborationReady() {
   await new Promise((resolve) => setTimeout(resolve, 120));
 }
 var PREF_TABS = [["appearance", "\u5916\u89C2"], ["layout", "\u5E03\u5C40\u4E0E\u4E3B\u9898"], ["toolbar", "\u5DE5\u5177\u680F\u4E0E\u72B6\u6001\u680F"], ["shortcuts", "\u5FEB\u6377\u952E"], ["presets", "\u6211\u7684\u4E3B\u9898"], ["welcome", "\u6B22\u8FCE\u9875"], ["css", "\u81EA\u5B9A\u4E49 CSS"]];
-var TOPBAR_LABELS = { "plugin-header-actions": "\u63D2\u4EF6\u9876\u680F\u52A8\u4F5C", "search-btn": "\u641C\u7D22", "outline-btn": "\u5927\u7EB2", "members-btn": "\u6210\u5458", "trash-btn": "\u56DE\u6536\u7AD9", "admin-btn": "\u7BA1\u7406", "theme-btn": "\u5207\u6362\u4E3B\u9898", "layout-btn": "\u754C\u9762\u4E0E\u5E03\u5C40", "focus-btn": "\u4E13\u6CE8\u6A21\u5F0F", "extensions-btn": "\u6269\u5C55\u4E2D\u5FC3" };
+var TOPBAR_LABELS = { "plugin-header-actions": "\u56FA\u5B9A\u5DE5\u5177", "search-btn": "\u641C\u7D22", "outline-btn": "\u5927\u7EB2", "members-btn": "\u6210\u5458", "trash-btn": "\u56DE\u6536\u7AD9", "admin-btn": "\u7BA1\u7406", "theme-btn": "\u5207\u6362\u4E3B\u9898", "layout-btn": "\u754C\u9762\u4E0E\u5E03\u5C40", "focus-btn": "\u4E13\u6CE8\u6A21\u5F0F", "extensions-btn": "\u5DE5\u5177", "workspace-more-btn": "\u66F4\u591A" };
 var STATUS_LABELS = { book: "\u5168\u4E66\u5B57\u6570", chapter: "\u672C\u7AE0\u5B57\u6570", sync: "\u540C\u6B65\u72B6\u6001", saved: "\u4FDD\u5B58\u65F6\u95F4", palette: "\u547D\u4EE4\u5165\u53E3", plugins: "\u63D2\u4EF6\u72B6\u6001\u680F" };
 var LAYOUT_PRESETS = {
   morning: { name: "\u6668\u5149", theme: "light", accent: "#b55335", bg: "#f1ede4", surface: "#f7f3eb", paper: "#fffdf8", text: "#222922", fontFamily: "", fontSize: 19, lineHeight: 1.95, radius: 14 },
@@ -6390,6 +6780,21 @@ function bindGlobalEvents() {
   els.appView.appendChild(focusExit);
   bindPaneResizers();
   bindViewportAdapter();
+  let writingPositionFrame = 0;
+  const scheduleWritingPosition = () => {
+    if (writingPositionFrame) return;
+    const runtime = state.editorRuntime;
+    if (!runtime) return;
+    writingPositionFrame = requestAnimationFrame(() => {
+      writingPositionFrame = 0;
+      if (runtime === state.editorRuntime) rememberWritingPosition();
+    });
+  };
+  els.main?.addEventListener("scroll", scheduleWritingPosition, { passive: true });
+  document.addEventListener("selectionchange", () => {
+    if (els.editor?.contains(window.getSelection()?.focusNode)) scheduleWritingPosition();
+  });
+  window.addEventListener("pagehide", rememberWritingPosition);
   if (typeof ResizeObserver === "function") {
     const resizeObserver = new ResizeObserver(() => positionEditorResizer());
     for (const node of [els.editorShell, document.querySelector(".editor-stage"), els.editorToolbar, els.pluginInspector, els.outlinePanel]) if (node) resizeObserver.observe(node);
@@ -6440,6 +6845,9 @@ function bindGlobalEvents() {
         if (state.drawerOpen) closeDrawer();
         else openDrawer("tools");
         break;
+      case "workspace-more-btn":
+        openWorkspaceMenu(button);
+        break;
       default:
         break;
     }
@@ -6481,16 +6889,30 @@ function bindGlobalEvents() {
         void loadShelfPreview(button);
       } else openShelfBook(button.dataset.bookId);
     } else if (action === "new-chapter") openChapterForm({ bookId: button.dataset.bookId || state.currentBookId || void 0 });
-    else if (action === "open-chapter") {
-      await openChapter(button.dataset.bookId, button.dataset.chapterId);
+    else if (action === "open-chapter" || action === "resume-chapter") {
+      await openChapter(button.dataset.bookId, button.dataset.chapterId, { resume: action === "resume-chapter" });
+      if (state.activeChapterId !== button.dataset.chapterId) return;
       if (isMobileViewport()) toggleSidebar(false);
+      if (action === "resume-chapter") focusChapterBody(button.dataset.chapterId);
     } else if (action === "open-search") openSearch();
     else if (action === "open-layout") openPreferencesModal("appearance");
     else if (action === "open-extensions") openDrawer("tools");
     else if (action === "open-shortcuts") openPreferencesModal("shortcuts");
   });
+  id("retry-save-btn")?.addEventListener("click", () => {
+    void saveCurrent();
+  });
+  els.chapterTitle?.addEventListener("input", () => {
+    const session = state.editor?.save;
+    if (!session || session.readOnly) return;
+    session.titleRevision += 1;
+    session.titleDirty = true;
+    session.titleFailed = false;
+    renderChapterSaveState(session);
+    scheduleChapterSave(session);
+  });
   els.chapterTitle?.addEventListener("change", () => {
-    saveTitle().catch((error) => notify(getErrorMessage(error), { type: "error" }));
+    void saveCurrent({ silent: true });
   });
   els.chapterTitle?.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -6499,6 +6921,10 @@ function bindGlobalEvents() {
     }
   });
   els.chapterOutlineBtn?.addEventListener("click", () => toggleOutlinePanel());
+  els.returnSearchBtn?.addEventListener("click", () => {
+    const previous = state.extra.searchReturn;
+    if (previous) void openSearch(previous.query, previous);
+  });
   els.historyBtn?.addEventListener("click", () => {
     if (!state.chapter) return;
     if (!canEdit()) {
@@ -6556,26 +6982,43 @@ function bindGlobalEvents() {
     const chapterId = target.dataset.chapterId;
     const volumeId = target.dataset.volumeId;
     if (action === "open-book") {
-      const first = state.books.find((book) => book.id === bookId);
-      if (!first) return;
-      trackShelfBook(first.id);
-      if (state.activeChapterId && first.chapters.some((chapter) => chapter.id === state.activeChapterId)) {
+      const book = state.books.find((item) => item.id === bookId);
+      if (!book) return;
+      if (state.activeChapterId && book.chapters.some((chapter) => chapter.id === state.activeChapterId)) {
         state.currentBookId = bookId;
         renderSidebar();
         updateChrome();
-      } else await refreshLibrary({ bookId, chapterId: first.chapters[0]?.id || null });
-      if (isMobileViewport()) toggleSidebar(false);
+      } else if (book.chapters.length) {
+        const last = lastWritingPlace();
+        const chapter = last?.bookId === book.id && book.chapters.find((item) => item.id === last.chapterId) || book.chapters[0];
+        if (!await openChapter(book.id, chapter.id)) return;
+      } else {
+        if (!await showWelcome({ requireSave: true })) return;
+        state.currentBookId = book.id;
+        trackShelfBook(book.id);
+        renderSidebar();
+        renderWelcome();
+        updateChrome();
+      }
+      if (isMobileViewport() && state.activeChapterId) toggleSidebar(false);
     } else if (action === "select-chapter" || action === "open-chapter") {
       await openChapter(bookId, chapterId);
-      if (isMobileViewport()) toggleSidebar(false);
+      if (state.activeChapterId === chapterId && isMobileViewport()) toggleSidebar(false);
     } else if (action === "chapter-menu") openChapterMenu(bookId, chapterId, target);
     else if (action === "book-menu") openBookMenu(bookId, target);
     else if (action === "volume-menu") openVolumeMenu(bookId, volumeId, target);
     else if (action === "new-chapter") openChapterForm({ bookId, volumeId: volumeId || void 0 });
     else if (action === "new-volume") openVolumeForm(bookId);
-    else if (action === "batch-clear") {
+    else if (action === "batch-start") {
+      if (bookId !== state.currentBookId) return;
+      state.extra.batchBookId = bookId;
+      renderSidebar();
+      $(".chapter-check", els.bookList)?.focus();
+    } else if (action === "batch-clear") {
+      state.extra.batchBookId = null;
       state.checkedChapters = /* @__PURE__ */ new Set();
       renderSidebar();
+      $('.book-card.is-active [data-action="batch-start"]', els.bookList)?.focus();
     } else if (action === "batch-move") {
       openMoveChaptersModal(state.currentBookId, [...state.checkedChapters || /* @__PURE__ */ new Set()]);
     } else if (action === "batch-delete") {
@@ -6705,21 +7148,30 @@ function bindGlobalEvents() {
   };
   els.outlinePanel?.addEventListener("input", outlineHandler);
   els.outlinePanel?.addEventListener("change", outlineHandler);
-  els.drawerClose?.addEventListener("click", () => closeDrawer());
-  els.drawerMask?.addEventListener("click", () => closeDrawer());
+  els.drawerClose?.addEventListener("click", () => closeDrawer({ restoreFocus: true }));
+  els.drawerMask?.addEventListener("click", () => closeDrawer({ restoreFocus: true }));
+  els.drawer?.addEventListener("keydown", (event) => {
+    if (!event.target.closest(".drawer-tab")) return;
+    const tabs = ["tools", "plugins"];
+    const next = { Home: tabs[0], End: tabs[1], ArrowLeft: tabs.find((tab) => tab !== state.drawerTab), ArrowRight: tabs.find((tab) => tab !== state.drawerTab) }[event.key];
+    if (!next) return;
+    event.preventDefault();
+    setDrawerTab(next);
+  });
   els.drawer?.addEventListener("click", async (event) => {
     const tab = event.target.closest(".drawer-tab[data-tab]");
     if (tab) {
-      state.drawerTab = tab.dataset.tab === "plugins" ? "plugins" : "tools";
-      state.drawerPanelKey = null;
-      renderDrawer();
+      setDrawerTab(tab.dataset.tab);
       return;
     }
     const action = event.target.closest("[data-drawer-action]");
     if (!action) return;
-    if (action.dataset.drawerAction === "open-manager") {
-      state.drawerTab = "plugins";
-      state.drawerPanelKey = null;
+    if (action.dataset.drawerAction === "open-manager") setDrawerTab("plugins");
+    else if (action.dataset.drawerAction === "open-tool") await openDrawerTool(action.dataset.toolKey, event);
+    else if (action.dataset.drawerAction === "pin-tool") togglePinnedTool(action.dataset.toolKey, action);
+    else if (action.dataset.drawerAction === "back-tools") returnToDrawerTools();
+    else if (action.dataset.drawerAction === "retry-tool") {
+      cleanupPanelMounts();
       renderDrawer();
     } else if (action.dataset.drawerAction === "reload-plugins") await reloadPlugins();
     else if (action.dataset.drawerAction === "plugin-settings") await openPluginSettings(action.dataset.pluginId);
@@ -6759,7 +7211,21 @@ function bindGlobalEvents() {
   els.drawer?.addEventListener("change", async (event) => {
     const toggle = event.target.closest("input[data-plugin-toggle]");
     if (!toggle) return;
-    await togglePlugin(toggle.dataset.pluginToggle, toggle.checked);
+    const pluginId = toggle.dataset.pluginToggle;
+    const card = toggle.closest("[data-plugin-card]");
+    toggle.disabled = true;
+    card?.setAttribute("aria-busy", "true");
+    const busy2 = document.createElement("small");
+    busy2.className = "plugin-muted";
+    busy2.setAttribute("role", "status");
+    busy2.textContent = toggle.checked ? "\u6B63\u5728\u542F\u7528\u2026" : "\u6B63\u5728\u505C\u7528\u2026";
+    card?.append(busy2);
+    await togglePlugin(pluginId, toggle.checked);
+    if (state.drawerOpen && state.drawerTab === "plugins" && document.activeElement === document.body) {
+      const next = $(`[data-plugin-toggle="${CSS.escape(pluginId)}"]`, els.drawerBody);
+      if (next?.getClientRects().length) next.focus({ preventScroll: true });
+      else $('[data-catalog-filter="status"]', els.drawerBody)?.focus({ preventScroll: true });
+    }
   });
   els.modalClose?.addEventListener("click", () => closeModal());
   els.modalMask?.addEventListener("click", (event) => {
@@ -6854,9 +7320,23 @@ function bindGlobalEvents() {
     }
   });
   document.addEventListener("keydown", (event) => {
+    const overlay = state.modalOpen ? els.modal : state.drawerOpen ? els.drawer : null;
+    if (overlay && !state.paletteOpen && event.key === "Tab") {
+      const focusable = overlayFocusables(overlay);
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      const active = document.activeElement;
+      if (first && (!overlay.contains(active) || (event.shiftKey ? active === first : active === last))) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    }
     if (event.key === "Escape" && !event.isComposing) {
-      if (document.querySelector(".context-menu")) {
+      if (state.menuEl) {
+        const trigger = state.extra.contextMenuTrigger;
+        event.preventDefault();
         closeContextMenu();
+        trigger?.focus({ preventScroll: true });
         return;
       }
       if (els.pluginMenu && !els.pluginMenu.hidden) {
@@ -6876,7 +7356,7 @@ function bindGlobalEvents() {
       }
       if (state.drawerOpen) {
         event.preventDefault();
-        closeDrawer();
+        closeDrawer({ restoreFocus: true });
         return;
       }
       if (state.focusMode) {

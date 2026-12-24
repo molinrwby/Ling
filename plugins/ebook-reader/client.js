@@ -1,8 +1,7 @@
-import {mountReader} from './preview-ui.js';
+import {listPersonalBooks, mountReader} from './preview-ui.js';
 import {importBook, openPdfReader} from './book-import.js';
 import {createSampleService} from './sample-service.js';
 
-const readAction = '[data-editor-plugin="ebook-reader:read-manuscript"]';
 const editorField = '#chapter-title, #editor .cm-content, #editor .tiptap';
 
 function editorHandles() {
@@ -60,12 +59,6 @@ function preserveEditor(main, field) {
 
 export function activate(ctx) {
   const samples = createSampleService(ctx, {importBook});
-  const entry = document.createElement('button');
-  entry.type = 'button';
-  entry.className = 'ling-ebook-entry';
-  entry.textContent = '切换阅读模式';
-  entry.title = '在当前工作台打开电子书架';
-  entry.setAttribute('aria-controls', 'ling-ebook-host');
   const root = document.createElement('section');
   root.id = 'ling-ebook-host';
   root.className = 'ling-ebook-host';
@@ -85,8 +78,7 @@ export function activate(ctx) {
       if (restore && !app.hidden) {
         const fieldRestored = restoreEditor(draft);
         if (!fieldRestored) {
-          const opener = trigger?.isConnected ? trigger : draft ? document.querySelector(readAction) : entry;
-          // The mobile keyboard may have closed on entry, leaving the old sidebar offscreen.
+          const opener = trigger?.isConnected ? trigger : document.getElementById('extensions-btn');
           if (opener?.getBoundingClientRect().right > 0) opener.focus({preventScroll: true});
           else document.getElementById('menu-btn')?.focus({preventScroll: true});
         }
@@ -101,14 +93,8 @@ export function activate(ctx) {
     namespace = next;
     const main = document.getElementById('main');
     if (main && root.parentElement !== main) main.append(root);
-    const chip = document.getElementById('user-chip');
-    if (chip && namespace != null) {
-      const friends = document.getElementById('wf-entry');
-      const anchor = friends && friends.parentElement === chip.parentElement ? friends : chip;
-      if (anchor.previousElementSibling !== entry) anchor.before(entry);
-    } else entry.remove();
   }
-  function open(trigger, draft) {
+  function open(trigger, draft, recommendation) {
     sync();
     const main = root.parentElement;
     const app = main?.closest('#app-view');
@@ -120,7 +106,7 @@ export function activate(ctx) {
       view: state.activePluginView, restoreEditor: preserveEditor(main, field)};
     session = opened;
     root.hidden = false;
-    root.setAttribute('aria-label', draft ? '书稿阅读模式' : '电子书房');
+    root.setAttribute('aria-label', draft || recommendation ? '书稿阅读模式' : '电子书房');
     app.classList.add('ling-ebook-reading');
     const exit = () => close();
     try {
@@ -132,14 +118,14 @@ export function activate(ctx) {
           if (session !== opened || !chapter || chapter.id !== id) throw new Error('章节不可用');
           return String(chapter.content ?? '');
         },
-      } : {importBook, samples, openPdfReader, namespace, onExit: exit});
+      } : recommendation ? { namespace, initialBook: recommendation.book, loadChapter: recommendation.loadChapter,
+        openPdfReader, onBack: exit, backLabel: '返回聊天' } : {importBook, samples, openPdfReader, namespace, onExit: exit});
       (root.querySelector('h1') || root.querySelector('.ling-ebook-close'))?.focus({preventScroll: true});
     } catch (error) {
       close();
       ctx.app.notify(error?.message || '无法进入阅读模式。');
     }
   }
-  entry.addEventListener('click', () => open(entry));
   root.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
     event.preventDefault();
@@ -150,28 +136,50 @@ export function activate(ctx) {
     const field = event.target.closest?.(editorField);
     if (field) lastEditorField = field;
   };
-  const keepFieldFocus = event => {
-    if (event.button === 0 && event.target.closest?.(readAction) && document.activeElement?.matches(editorField)) event.preventDefault();
-  };
   document.addEventListener('focusin', trackField);
-  document.addEventListener('mousedown', keepFieldFocus, true);
+  const readChapter = ({ event } = {}) => {
+    const draft = manuscript(ctx.app.getState(), ctx.app.getActiveChapter());
+    if (draft) open(event?.target.closest('button') || document.activeElement, draft);
+    else ctx.app.notify('请先打开要阅读的章节。');
+  };
   const offAction = ctx.ui.addEditorAction({
-    id: 'read-manuscript', label: '阅读', title: '从当前章节进入只读阅读模式', allowReadOnly: true,
-    run({ event }) {
-      const draft = manuscript(ctx.app.getState(), ctx.app.getActiveChapter());
-      if (draft) open(event?.target.closest('button'), draft);
-      else ctx.app.notify('请先打开要阅读的章节。');
-    },
+    id: 'read-manuscript', label: '阅读本章', title: '从当前章节进入只读阅读模式',
+    allowReadOnly: true, location: 'chapter-menu', run: readChapter,
+  });
+  const offRead = ctx.ui.addCommand?.({ id: 'read-manuscript', title: '阅读本章', keywords: ['书稿', '阅读模式'], run: readChapter });
+  const offCommand = ctx.ui.addCommand?.({
+    id: 'open-shelf', title: '打开电子书架', showInTools: true,
+    hint: '导入和阅读电子书', keywords: ['电子书', '阅读', 'EPUB', 'PDF'],
+    run: () => open(document.activeElement),
   });
   const off = ctx.onState?.(sync);
+  const onLocalList = event => {
+    if (namespace && typeof event.detail?.respond === 'function') event.detail.respond(listPersonalBooks(namespace));
+  };
+  const onRecommendation = event => {
+    const request = event.detail;
+    if (!namespace || !request?.respond) return;
+    request.respond((async () => {
+      const currentNamespace = namespace;
+      const book = request.shelfId ? await samples.openBook(request.shelfId, { signal: request.signal }) : request.book;
+      if (request.signal?.aborted || currentNamespace !== namespace || !book?.id) return;
+      const loadChapter = request.shelfId ? (id, signal) => samples.loadChapter(book.id, id, { signal }) : request.loadChapter;
+      if (session) close({restore: false});
+      open(request.trigger, null, { book, loadChapter });
+    })());
+  };
+  window.addEventListener('ling:ebook-local-list', onLocalList);
+  window.addEventListener('ling:ebook-recommendation', onRecommendation);
   sync();
   return () => {
     off?.();
+    offCommand?.();
+    offRead?.();
     offAction();
+    window.removeEventListener('ling:ebook-local-list', onLocalList);
+    window.removeEventListener('ling:ebook-recommendation', onRecommendation);
     document.removeEventListener('focusin', trackField);
-    document.removeEventListener('mousedown', keepFieldFocus, true);
     close();
     root.remove();
-    entry.remove();
   };
 }

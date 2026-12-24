@@ -39,7 +39,8 @@ export function activate(ctx) {
   function renderStatus() {
     if (!statusRoot) return;
     const done = data.added >= data.goal;
-    statusRoot.innerHTML = [
+    const progress = statusRoot.firstElementChild;
+    progress.innerHTML = [
       `<span class="goal-pip${done ? ' is-done' : ''}"></span>`,
       `<span class="goal-status-text">今日 <strong>${formatNumber(data.added)}</strong> / ${formatNumber(data.goal)} 字${done ? ' · 已达成' : ''}</span>`
     ].join('');
@@ -135,7 +136,12 @@ export function activate(ctx) {
     id: 'today',
     render(container) {
       statusRoot = container;
-      container.classList.add('goal-status');
+      const progress = document.createElement('button');
+      progress.className = 'goal-status plugin-status-control';
+      progress.type = 'button';
+      progress.title = '查看每日目标';
+      progress.onclick = () => ctx.ui.openPanel('goal');
+      container.append(progress);
       renderStatus();
       refresh();
       return () => {
@@ -164,17 +170,6 @@ export function activate(ctx) {
     title: '设置每日写作目标',
     hint: '每日目标',
     keywords: ['目标', '字数', '每日', '统计'],
-    run() {
-      ctx.ui.openPanel('goal');
-    }
-  });
-
-  // v0.2：也在章节编辑器工具栏放一个快捷入口（只读成员同样可以查看进度）。
-  ctx.ui.addEditorAction({
-    id: 'view-goal',
-    label: '今日目标',
-    title: '查看每日目标与最近七天的写作进度',
-    allowReadOnly: true,
     run() {
       ctx.ui.openPanel('goal');
     }

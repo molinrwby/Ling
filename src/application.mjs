@@ -646,9 +646,36 @@ export async function createApplication(options = {}) {
       return;
     }
 
-    const body = await readJsonBody(req) || {};
-    // 读取请求体时账号可能已被停用或删除，不能再以该身份写入书稿等数据。
-    if (!localMode && !auth.isSessionActive(actor.id, sessionId)) throw unauthorizedError('请先登录');
+    const readBody = async () => {
+      const body = await readJsonBody(req) || {};
+      // 读取请求体时账号可能已被停用或删除，不能再以该身份写入书稿等数据。
+      if (!localMode && !auth.isSessionActive(actor.id, sessionId)) throw unauthorizedError('请先登录');
+      return body;
+    };
+
+    if (apiPath.startsWith('/api/ext/')) {
+      const rest = apiPath.slice('/api/ext/'.length);
+      const slash = rest.indexOf('/');
+      if (slash <= 0) throw notFoundError('接口不存在');
+      const pluginId = rest.slice(0, slash);
+      const pluginPath = `/${rest.slice(slash + 1)}`;
+      const result = await pluginHost.dispatch(pluginId, method, pluginPath, {
+        req, res, query, readBody, actor, sessionId, resolveActor: () => resolveActor(req).actor
+      });
+      if (res.writableEnded || res.destroyed) return;
+      if (result === undefined) {
+        if (!res.headersSent) {
+          res.statusCode = res.statusCode === 200 ? 204 : res.statusCode;
+          res.end();
+        }
+        return;
+      }
+      if (res.statusCode === 204) { res.end(); return; }
+      sendJson(res, res.statusCode || 200, result);
+      return;
+    }
+
+    const body = await readBody();
 
     /* ------------------------------ 认证后的通用接口 ------------------------------ */
 
@@ -1070,27 +1097,6 @@ export async function createApplication(options = {}) {
         return;
       }
       throw methodNotAllowed('GET, PUT, PATCH');
-    }
-
-    if (apiPath.startsWith('/api/ext/')) {
-      const rest = apiPath.slice('/api/ext/'.length);
-      const slash = rest.indexOf('/');
-      if (slash <= 0) throw notFoundError('接口不存在');
-      const pluginId = rest.slice(0, slash);
-      const pluginPath = `/${rest.slice(slash + 1)}`;
-      const bookId = (body && typeof body.bookId === 'string' && body.bookId) || (query.bookId && query.bookId) || null;
-      const result = await pluginHost.dispatch(pluginId, method, pluginPath, { req, res, query, body, actor, bookId, sessionId });
-      if (res.writableEnded) return;
-      if (result === undefined) {
-        if (!res.headersSent) {
-          res.statusCode = res.statusCode === 200 ? 204 : res.statusCode;
-          res.end();
-        }
-        return;
-      }
-      if (res.statusCode === 204) { res.end(); return; }
-      sendJson(res, res.statusCode || 200, result);
-      return;
     }
 
     if (apiPath === '/api/library') throw methodNotAllowed('GET');

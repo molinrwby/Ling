@@ -62224,9 +62224,9 @@ var CollabProvider = class {
         if (type === MSG_SYNC) {
           const encoder = createEncoder();
           writeVarUint(encoder, MSG_SYNC);
-          readSyncMessage(decoder, encoder, this.doc, this);
+          const syncType = readSyncMessage(decoder, encoder, this.doc, this);
           if (length(encoder) > 1) this._send(toUint8Array(encoder));
-          if (!this.synced) {
+          if (!this.synced && syncType === messageYjsSyncStep2) {
             this.synced = true;
             this.emit("sync", { synced: true });
           }
@@ -62381,7 +62381,7 @@ function richToolbarSpec() {
   ];
   return items;
 }
-async function createEditorRuntime({ chapter, mount, user, desktop = false, readOnly: readOnly2 = false, onStatus, onSync, onPeers, onError, contributions = null, engine = null, cacheScope = null }) {
+async function createEditorRuntime({ chapter, mount, user, desktop = false, readOnly: readOnly2 = false, onStatus, onSync, onChange, onPeers, onError, contributions = null, engine = null, cacheScope = null }) {
   const type = ["plain", "markdown", "rich"].includes(engine) ? engine : ["plain", "markdown", "rich"].includes(chapter.docType) ? chapter.docType : "markdown";
   const ydoc = new Doc();
   const origin = `editor-${chapter.id}-${Date.now()}`;
@@ -62401,8 +62401,12 @@ async function createEditorRuntime({ chapter, mount, user, desktop = false, read
   provider.on("status", (payload) => {
     onStatus?.(payload);
   });
+  let pendingTextMatch = "";
   provider.on("sync", () => {
     onSync?.(true);
+    const query = pendingTextMatch;
+    pendingTextMatch = "";
+    if (query && mount.isConnected && (mount.contains(document.activeElement) || document.activeElement === document.body)) revealTextMatch(query);
   });
   const awareness = provider.awareness;
   const emitPeers = () => {
@@ -62417,6 +62421,13 @@ async function createEditorRuntime({ chapter, mount, user, desktop = false, read
     } catch {
     }
   }, 3e4);
+  const localUpdates = [];
+  const trackLocalChange = (update, source, _doc, transaction) => {
+    if (readOnly2 || source === provider || !transaction.local && source !== idb) return;
+    if (source !== idb) localUpdates.push(update);
+    onChange?.();
+  };
+  ydoc.on("update", trackLocalChange);
   let disposeEditor = () => {
   };
   let undoManager = null;
@@ -63276,18 +63287,115 @@ async function createEditorRuntime({ chapter, mount, user, desktop = false, read
     if (delta) scroller.scrollTop += delta;
     return true;
   }
+  async function flushLocal(timeoutMs = 2500) {
+    if (!idb) return false;
+    let timer;
+    let transaction;
+    let timedOut = false;
+    try {
+      const timeout2 = new Promise((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          try {
+            transaction?.abort();
+          } catch {
+          }
+          resolve(false);
+        }, timeoutMs);
+      });
+      const committed = idb.whenSynced.then(() => {
+        if (timedOut || !idb.db) return false;
+        transaction = idb.db.transaction("updates", "readwrite");
+        const count3 = localUpdates.length;
+        const update = count3 ? mergeUpdates(localUpdates.slice(0, count3)) : encodeStateAsUpdate(ydoc);
+        return new Promise((resolve) => {
+          transaction.oncomplete = () => {
+            localUpdates.splice(0, count3);
+            resolve(true);
+          };
+          transaction.onabort = () => resolve(false);
+          transaction.objectStore("updates").add(update);
+        });
+      });
+      return await Promise.race([timeout2, committed]);
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  function revealTextMatch(query) {
+    if (!query) return false;
+    pendingTextMatch = "";
+    const literal2 = [...query].map((char) => "\\^$.*+?()[]{}|".includes(char) ? "\\" + char : char).join("");
+    const matcher = new RegExp(literal2, "iu");
+    if (view) {
+      const match2 = matcher.exec(view.state.doc.toString());
+      if (!match2) {
+        if (!provider.synced) pendingTextMatch = query;
+        return false;
+      }
+      view.dispatch({ selection: { anchor: match2.index, head: match2.index + match2[0].length }, scrollIntoView: true });
+    } else if (editor) {
+      let selection;
+      editor.state.doc.descendants((node, pos) => {
+        if (selection) return false;
+        if (!node.isTextblock) return true;
+        let text2 = "";
+        const positions = [];
+        node.forEach((child, offset) => {
+          const value = child.isText ? child.text : "\uFFFC";
+          for (let index = 0; index < value.length; index += 1) positions.push(pos + 1 + offset + index);
+          text2 += value;
+        });
+        const match2 = matcher.exec(text2);
+        if (match2) selection = TextSelection.create(editor.state.doc, positions[match2.index], positions[match2.index + match2[0].length - 1] + 1);
+        return false;
+      });
+      if (!selection) {
+        if (!provider.synced) pendingTextMatch = query;
+        return false;
+      }
+      editor.view.dispatch(editor.state.tr.setSelection(selection).scrollIntoView());
+    } else return false;
+    ensureCaretVisible();
+    return true;
+  }
   return {
     type: currentType,
     toolbarSpec: () => currentType === "plain" ? [] : currentType === "markdown" ? markdownToolbarSpec(readOnly2) : richToolbarSpec(),
     hasMarkdownToolbar: currentType === "markdown",
     runCommand,
     activeStates,
-    flush: (timeoutMs) => provider.flush(timeoutMs),
+    async flush(timeoutMs) {
+      if (!provider.synced) return false;
+      const count3 = localUpdates.length;
+      const saved = await provider.flush(timeoutMs);
+      if (saved) localUpdates.splice(0, count3);
+      return saved;
+    },
+    flushLocal,
     insertText: insertTextAtSelection,
     getSelectionText() {
       if (currentType !== "rich") return view ? view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to) : "";
       return editor ? editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to, "\n") : "";
     },
+    getWritingPosition() {
+      return currentType === "rich" ? editor?.state.selection.head : view?.state.selection.main.head;
+    },
+    restoreWritingPosition(caret) {
+      if (!Number.isSafeInteger(caret) || caret < 0) return;
+      if (view) {
+        if (caret > view.state.doc.length && !provider.synced) return false;
+        view.dispatch({ selection: { anchor: Math.min(caret, view.state.doc.length) } });
+      } else if (editor) {
+        const { doc: doc5, tr: tr2 } = editor.state;
+        if (caret > doc5.content.size && !provider.synced) return false;
+        const position = doc5.resolve(Math.min(caret, doc5.content.size));
+        editor.view.dispatch(tr2.setSelection(TextSelection.near(position)));
+      }
+    },
+    revealTextMatch,
     ensureCaretVisible,
     focus() {
       if (currentType !== "rich") view?.focus();
@@ -63316,6 +63424,7 @@ async function createEditorRuntime({ chapter, mount, user, desktop = false, read
       slashMenu.remove();
       slashState = null;
       clearInterval(keepalive);
+      ydoc.off("update", trackLocalChange);
       awareness.off("change", emitPeers);
       try {
         disposeEditor();

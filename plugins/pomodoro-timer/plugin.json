@@ -3,6 +3,7 @@
   "name": "番茄钟",
   "version": "1.0.0",
   "apiVersion": 2,
+  "tags": ["专注", "写作效率"],
   "compat": {
     "minAppVersion": "0.2.0",
     "formatVersion": 2

@@ -10,7 +10,7 @@
     "minAppVersion": "0.2.4",
     "formatVersion": 2
   },
-  "description": "在同一多人书房添加好友、查看写作状态，并点好友打开私聊，支持未读提醒和逐条已读回执。服务器保留消息 72 小时，已同步的记录留在当前设备。",
+  "description": "在同一多人书房添加好友、查看写作状态，在私聊中聊天和推荐书籍。服务器保留消息 72 小时，已同步的记录留在当前设备。",
   "author": "翎羽",
   "defaultEnabled": false,
   "accountSocial": true,

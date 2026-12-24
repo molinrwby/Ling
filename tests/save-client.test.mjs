@@ -20,6 +20,15 @@ test('编辑器仅确认对应的保存请求，迟到回执不确认新稿', as
   try {
     const socket=provider.ws;
     socket.onopen();
+    let syncCount = 0;
+    provider.on('sync', () => { syncCount += 1; });
+    // A server Step 1 requests our state; its Step 2 completes this client's sync.
+    socket.onmessage({ data: Uint8Array.of(0, 0, 1, 0).buffer });
+    assert.equal(provider.synced, false);
+    assert.equal(syncCount, 0);
+    socket.onmessage({ data: Uint8Array.of(0, 1, 2, 0, 0).buffer });
+    assert.equal(provider.synced, true);
+    assert.equal(syncCount, 1);
     const first=provider.flush(),second=provider.flush();
     socket.onmessage({data:'flushed'});
     socket.onmessage({data:'flush-error'});

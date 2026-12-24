@@ -808,12 +808,16 @@ export class PluginHost {
       runtime.storage = storage;
       const ctx = {
         plugin: Object.freeze({ ...record.manifest }),
+        filesDir: path.join(this.dataDir, 'plugin-files', record.id),
         get core() { return pluginHost.core.forActor(pluginHost._currentActor()); },
         get user() { return pluginHost._als.getStore()?.actor || pluginHost.localActor || null; },
         get bookId() { return pluginHost._als.getStore()?.bookId || null; },
         storage,
         ...(record.manifest.accountSocial ? {
           get ephemeralStorage() { return pluginHost._rawStorage(record, 'ephemeral', {}); }
+        } : {}),
+        ...(record.id === 'ebook-reader' ? {
+          registerReadingShelf(provider) { runtime.readingShelf = provider; }
         } : {}),
         bookStorage: (bookId) => pluginHost._bookStorage(record, bookId),
         settings: {
@@ -839,14 +843,14 @@ export class PluginHost {
             if (index !== -1) list.splice(index, 1);
           };
         },
-        route: (method, routePath, handler) => {
+        route: (method, routePath, handler, { streamBody = false } = {}) => {
           const verb = String(method).toUpperCase();
           if (!ROUTE_METHODS.has(verb)) throw new Error(`不支持的请求方法：${method}`);
           const normalized = normalizeRoutePath(routePath);
           if (typeof handler !== 'function') throw new Error('接口处理函数必须是函数');
           if (runtime.routes.some((item) => item.method === verb && item.path === normalized)) throw new Error(`重复注册的接口：${verb} ${normalized}`);
           const compiled = routeRegex(normalized);
-          runtime.routes.push({ method: verb, path: normalized, regex: compiled.regex, names: compiled.names, handler });
+          runtime.routes.push({ method: verb, path: normalized, regex: compiled.regex, names: compiled.names, handler, streamBody });
         }
       };
 
@@ -991,14 +995,49 @@ export class PluginHost {
     });
   }
 
-  async dispatch(pluginId, method, pathname, { req, res, query, body, actor = null, bookId = null, sessionId = null }) {
+  _readingAccess(record, actor) {
+    if (!actor?.id || !this.store || !['ebook-reader', 'writing-friends'].includes(record.id)) return {};
+    const store = this.store;
+    const active = id => { const user = this.auth?.findUserById(id); return Boolean(user && !user.disabled); };
+    const manage = ['owner', 'steward', 'admin'].includes(actor.role);
+    const listOwn = () => store.listBooksForDisposition(actor.id).filter(book => !book.trashedAt);
+    const owned = (id, owner = actor.id, key) => active(owner) ? store.getReadingBook(id, owner, key) : null;
+    const chapter = (id, owner, chapterId, key) => active(owner) ? store.getReadingChapter(id, owner, chapterId, key) : null;
+    if (record.id === 'writing-friends') {
+      const shelf = this.records.find(item => item.id === 'ebook-reader' && item.active);
+      const provider = shelf?._runtime?.readingShelf;
+      const shared = () => this._rawStorage(shelf, 'shared', {});
+      return {
+        readingBooks: { listOwn, owned, chapter },
+        readingShelf: provider ? {
+          list: () => provider.list(shared(), store.readingOffers(active)),
+          get: id => provider.get(shared(), store.readingOffers(active), id)
+        } : null
+      };
+    }
+    const offers = () => store.readingOffers(active);
+    return { readingBooks: {
+      listOwn, owned, chapter, offers,
+      setOffer: (bookId, offer) => store.setReadingOffer(bookId, actor.id, offer),
+      review: (id, listed) => {
+        if (!manage) throw forbiddenError('只有书房管理员可以管理推荐书架');
+        const offer = offers().find(item => item.id === id);
+        if (!offer) return false;
+        store.setReadingOffer(offer.bookId, offer.ownerId, { id, listed });
+        return true;
+      }
+    } };
+  }
+
+  async dispatch(pluginId, method, pathname, { req, res, query = {}, body, readBody, resolveActor, actor = null, bookId = null, sessionId = null }) {
     const record = this.records.find((item) => item.id === pluginId);
     if (!record || !record.active || !record._runtime) throw notFoundError('插件不存在或尚未启用');
+    const runtime = record._runtime;
     const verb = method.toUpperCase();
     const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') || '/' : pathname;
     let matched = null;
     let params = {};
-    for (const route of record._runtime.routes) {
+    for (const route of runtime.routes) {
       if (route.method !== verb) continue;
       const result = route.regex.exec(normalized);
       if (!result) continue;
@@ -1008,10 +1047,14 @@ export class PluginHost {
       break;
     }
     if (!matched) throw notFoundError('插件没有提供这个接口');
+    if (readBody && !matched.streamBody) body = await readBody();
+    const isActive = () => record.active && record._runtime === runtime && this._routes.get(record.id) === runtime.routes;
+    if (!isActive()) throw notFoundError('插件不存在或尚未启用');
     const scopedActor = actor || this.localActor;
     // 书籍作用域既可能来自查询串/请求体，也可能来自 /books/:bookId/... 这样的路径参数。
     // 在进入插件代码前统一确认成员身份；具体的读写动作再由 bookStorage/core/settings 各自按角色限制。
-    const requestedBookId = typeof bookId === 'string' && bookId ? bookId : null;
+    const requested = bookId || (typeof body?.bookId === 'string' && body.bookId) || query.bookId;
+    const requestedBookId = typeof requested === 'string' && requested ? requested : null;
     const routeBookId = typeof params.bookId === 'string' && params.bookId ? params.bookId : null;
     const candidateBookId = requestedBookId || routeBookId;
     // 格式不合法时留给插件路由自行返回校验错误；它不可能指向真实书稿。
@@ -1040,6 +1083,8 @@ export class PluginHost {
     if (manuscripts) res.setHeader('Cache-Control', 'no-store');
     try { return await this._als.run(scope, () => matched.handler({
       req, res, params, query, body,
+      ...this._readingAccess(record, scopedActor),
+      ...(matched.streamBody ? { get currentActor() { return requestActive && isActive() ? resolveActor?.() ?? null : null; } } : {}),
       ...(manuscripts ? { manuscripts } : {}),
       get core() { return pluginHost.core.forActor(pluginHost._currentActor()); },
       get user() { return scopedActor; },

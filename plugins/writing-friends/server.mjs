@@ -114,7 +114,8 @@ function preferencesFor(storage, id) {
 
 // IDs cannot contain a colon, so the unordered pair has one collision-free key.
 const chatPair = (first, second) => first < second ? `${first}:${second}` : `${second}:${first}`;
-const chatMessage = (row) => ({ ...row, read: row.read === true });
+const chatMessage = ({ recommendation, ...row }) => ({ ...row, read: row.read === true,
+  ...(recommendation ? { recommendation: { kind: recommendation.kind, title: recommendation.title, author: recommendation.author } } : {}) });
 const validImageSize = (width, height) => width > 0 && height > 0 && width <= CHAT_IMAGE_SIDE && height <= CHAT_IMAGE_SIDE;
 
 function jpegImage(bytes) {
@@ -206,6 +207,18 @@ function validChatImage(image) {
 
 function chatPayload(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body) || !validId(body.id)) return null;
+  if (Object.hasOwn(body, 'recommendation')) {
+    const { recommendation: rec } = body;
+    if (Object.keys(body).length !== 2 || !rec || typeof rec !== 'object') return null;
+    if (['shelf', 'manuscript'].includes(rec.kind) && validId(rec.sourceId)) {
+      return { id: body.id, recommendation: { kind: rec.kind, sourceId: rec.sourceId } };
+    }
+    if (rec.kind === 'local' && typeof rec.title === 'string' && rec.title.trim() && rec.title.length <= 200 &&
+        typeof rec.author === 'string' && rec.author.length <= 160) {
+      return { id: body.id, recommendation: { kind: 'local', title: rec.title.trim(), author: rec.author.trim() } };
+    }
+    return null;
+  }
   const text = Object.hasOwn(body, 'text'), image = Object.hasOwn(body, 'image');
   if (text === image || Object.keys(body).some((key) => key !== 'id' && key !== 'text' && key !== 'image')) return null;
   if (image) return validChatImage(body.image) ? { id: body.id, image: body.image } : null;
@@ -333,6 +346,45 @@ export function activate(ctx) {
     return { messages: thread?.since === access.since ? thread.messages.map(chatMessage) : [] };
   });
 
+  ctx.route('GET', '/chat/:peer/recommendations', input => {
+    const access = chatAccess(input);
+    if (access.error) return access;
+    const shelf = (input.readingShelf?.list() || []).map(({ id, title, author }) => ({ id, title, author }));
+    const manuscripts = (input.readingBooks?.listOwn() || []).filter(book => input.readingBooks.owned(book.id)?.volumes.length)
+      .map(({ id, title }) => ({ id, title }));
+    return { shelf, manuscripts };
+  });
+
+  function recommendationAccess(input) {
+    const access = chatAccess(input);
+    if (access.error) return access;
+    const thread = threads[access.key];
+    const row = thread?.since === access.since && thread.messages.find(message => message.id === input.params.messageId &&
+      message.senderId === input.params.sender && message.recommendation && message.ts + CHAT_TTL > Date.now());
+    return row || fail(input.res, 404, 'RECOMMENDATION_UNAVAILABLE', '这条荐书已过期或不可访问。');
+  }
+
+  ctx.route('GET', '/chat/:peer/recommendations/:sender/:messageId', input => {
+    const row = recommendationAccess(input);
+    if (row.error) return row;
+    const { kind, sourceId, ownerKey } = row.recommendation;
+    if (kind === 'shelf' && input.readingShelf?.get(sourceId)) return { shelfId: sourceId };
+    const book = kind === 'manuscript' && input.readingBooks?.owned(sourceId, row.senderId, ownerKey);
+    if (book) {
+      const { ownerKey: _, ...publicBook } = book;
+      return { book: publicBook };
+    }
+    return fail(input.res, 404, 'RECOMMENDATION_UNAVAILABLE', '书籍已下架或书稿已不可阅读。');
+  });
+
+  ctx.route('GET', '/chat/:peer/recommendations/:sender/:messageId/chapters/:chapterId', input => {
+    const row = recommendationAccess(input);
+    if (row.error) return row;
+    const rec = row.recommendation;
+    const text = rec.kind === 'manuscript' ? input.readingBooks?.chapter(rec.sourceId, row.senderId, input.params.chapterId, rec.ownerKey) : null;
+    return typeof text === 'string' ? { text } : fail(input.res, 404, 'RECOMMENDATION_UNAVAILABLE', '此章节已不可阅读。');
+  });
+
   ctx.route('POST', '/chat/:peer/read', (input) => {
     const access = chatAccess(input);
     if (access.error) return access;
@@ -374,19 +426,27 @@ export function activate(ctx) {
     try { pruneChat(now); }
     catch { return chatUnavailable(res); }
     const payload = chatPayload(input.body);
-    if (!payload) return validation(res, '仅支持 2000 字以内的文字，或一张不超过 256 KiB 的压缩 JPEG/WebP 图片。');
+    if (!payload) return validation(res, '请发送有效的文字、表情图片或荐书。');
     const { key, since } = access;
     const thread = threads[key];
     const messages = thread?.since === since ? thread.messages : [];
     const previous = messages.find((row) => row.senderId === actor.id && row.id === payload.id);
     if (previous) {
-      if (previous.text === payload.text && previous.image === payload.image) return { message: chatMessage(previous) };
+      const a = previous.recommendation, b = payload.recommendation;
+      const sameBook = a?.kind === b?.kind && a?.sourceId === b?.sourceId && (b?.kind !== 'local' || (a.title === b.title && a.author === b.author));
+      if (previous.text === payload.text && previous.image === payload.image && sameBook) return { message: chatMessage(previous) };
       return fail(res, 409, 'CHAT_ID_CONFLICT', '这条消息的标识已使用。');
     }
     const times = (chatSends.get(actor.id) ?? []).filter((time) => now - time < SEND_WINDOW);
     if (times.length >= CHAT_SEND_LIMIT) {
       res.setHeader('Retry-After', String(Math.max(1, Math.ceil((times[0] + SEND_WINDOW - now) / 1000))));
       return fail(res, 429, 'RATE_LIMITED', '发送太频繁，请稍后重试。');
+    }
+    const rec = payload.recommendation;
+    if (rec && rec.kind !== 'local') {
+      const book = rec.kind === 'shelf' ? input.readingShelf?.get(rec.sourceId) : input.readingBooks?.owned(rec.sourceId);
+      if (!book || (rec.kind === 'manuscript' && !book.volumes.length)) return fail(res, 404, 'RECOMMENDATION_UNAVAILABLE', '只能推荐已上架的书籍或自己的书稿。');
+      Object.assign(rec, { title: book.title, author: book.author || '', ...(book.ownerKey ? { ownerKey: book.ownerKey } : {}) });
     }
     const message = { ...payload, senderId: actor.id, ts: now, read: false };
     const bytes = messageSize(message);
@@ -410,7 +470,7 @@ export function activate(ctx) {
     try { commitChat({ ...threads, [key]: { since, messages: ordered } }); }
     catch { return chatUnavailable(res); }
     chatSends.set(actor.id, [...times, now]);
-    return { message };
+    return { message: chatMessage(message) };
   });
 
   // All graph mutations are synchronous and pairwise, so opposite-direction

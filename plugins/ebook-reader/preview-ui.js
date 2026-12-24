@@ -34,6 +34,14 @@ async function libraryTransaction(dbPromise, mode, run) {
   });
 }
 
+export async function listPersonalBooks(namespace) {
+  const database = openLibrary(encodeURIComponent(namespace));
+  try {
+    const books = await libraryTransaction(database, 'readonly', store => store.getAll());
+    return books.map(({ id, title, author }) => ({ id, title, author: author || '' }));
+  } finally { database.then(db => db.close()).catch(() => {}); }
+}
+
 function formatOf(book) { return String(book?.format || '').toUpperCase(); }
 function chaptersOf(book) {
   const result = [];
@@ -91,6 +99,7 @@ export function mountReader(root, { importBook, sample, samples, openPdfReader, 
   const books = new Map();
   const sampleBooks = new Map();
   let sampleRequest, sampleStatus = '', sampleSettings, releaseSettings;
+  let shelfTab = 'personal', shelfQuery = '', openingBook;
   let chapterRequest;
   let disposed = false, loading = true, importing = false, storageLimited = false;
   let active = null, readerScroll = null, savedAt = 0, readerReady = false, showContents = false;
@@ -140,7 +149,6 @@ export function mountReader(root, { importBook, sample, samples, openPdfReader, 
     brand.append(mark, label);
     const actions = el('div', 'lr-top-actions');
     if (active) actions.append(button(backLabel, `lr-quiet${onBack ? ' ling-ebook-close' : ''}`, back, 'back'));
-    else if (!sampleSettings) actions.append(el('span', 'lr-local', '本地书房'), importControl('导入书籍', 'lr-outline'));
     if (sampleSettings) actions.append(button('返回书架', 'lr-quiet', closeSampleSettings, 'back'));
     if (onExit) actions.append(button('返回工作台', 'lr-quiet ling-ebook-close', onExit, 'back'));
     top.replaceChildren(brand, actions);
@@ -155,13 +163,13 @@ export function mountReader(root, { importBook, sample, samples, openPdfReader, 
     stage.querySelector('.lr-manage-samples')?.focus({preventScroll: true});
   }
 
-  function openSampleSettings() {
-    if (!samples?.canManage() || sampleSettings) return;
+  function openSampleSettings(personal = false) {
+    if (!(personal ? samples?.canOffer() : samples?.canManage()) || sampleSettings) return;
     const panel = el('section', 'lr-shelf lr-sample-settings');
     sampleSettings = panel;
     renderHeader();
     stage.replaceChildren(panel);
-    releaseSettings = samples.mountSettings(panel, {onBack: closeSampleSettings, onChange: refreshSamples});
+    releaseSettings = samples.mountSettings(panel, {onBack: closeSampleSettings, onChange: refreshSamples, personal});
     if (doc.activeElement === doc.body) top.querySelector('.lr-top-actions button')?.focus({preventScroll: true});
   }
 
@@ -181,6 +189,19 @@ export function mountReader(root, { importBook, sample, samples, openPdfReader, 
       sampleStatus = '暂时无法读取试读样书。';
     }
     renderShelf();
+  }
+
+  async function openShelfBook(book) {
+    if (!samples?.openBook) { openBook(book, true); return; }
+    openingBook?.abort();
+    const request = openingBook = new win.AbortController();
+    notice(`正在打开《${book.title}》…`);
+    try {
+      const detail = await samples.openBook(book.id, { signal: request.signal });
+      if (!disposed && !request.signal.aborted) openBook(detail, true);
+    } catch (error) {
+      if (!disposed && !request.signal.aborted) { notice(error?.message || '暂时无法打开这本书。', 'error'); void refreshSamples(); }
+    }
   }
 
   function capturePosition() {
@@ -252,62 +273,73 @@ export function mountReader(root, { importBook, sample, samples, openPdfReader, 
     const restoreHeading = doc.activeElement === stage.querySelector('h1');
     renderHeader();
     const shelf = el('div', 'lr-shelf');
-    const hero = el('section', 'lr-hero');
-    const intro = el('div', 'lr-hero-copy');
-    const title = el('h1', '', '翎书房');
+    const hero = el('header', 'lr-shelf-head');
+    const title = el('h1', '', '电子书架');
     title.tabIndex = -1;
-    intro.append(el('p', 'lr-kicker', 'LING LIBRARY  /  私人阅读空间'), title,
-      el('p', 'lr-tagline', '把想读的书，放在手边。'),
-      el('p', 'lr-intro', '导入本地电子书，按卷、按章阅读。下次打开，从上次停下的地方继续。'));
     const introActions = el('div', 'lr-hero-actions');
-    introActions.append(importControl('导入本地书籍', 'lr-primary', 'upload'));
-    const featured = sampleBooks.values().next().value;
-    if (featured) introActions.append(button('试读样书', 'lr-outline', () => openBook(featured, true), 'next', true));
-    if (samples?.canManage()) introActions.append(button('管理样书', 'lr-outline lr-manage-samples', openSampleSettings));
-    intro.append(introActions);
-    const formats = el('ul', 'lr-formats');
-    formats.setAttribute('aria-label', '支持的书籍格式');
-    for (const fmt of FORMATS) formats.append(el('li', '', fmt));
-    formats.append(el('li', 'lr-format-note', '仅限无 DRM 文件'));
-    intro.append(formats);
-    const art = el('div', 'lr-hero-art');
-    art.setAttribute('aria-hidden', 'true');
-    const artBook = el('div', 'lr-art-book');
-    artBook.append(el('span', 'lr-art-title', '翎\n書\n房'), el('span', 'lr-art-seal', '藏'));
-    art.append(el('span', 'lr-art-caption', 'EX LIBRIS  /  翎'), artBook);
-    hero.append(intro, art);
+    const sharedShelf = shelfTab === 'shared';
+    if (!sharedShelf) introActions.append(importControl('导入书籍', 'lr-primary', 'upload'));
+    if (sharedShelf && samples?.canOffer()) introActions.append(button('我的公开授权', 'lr-outline', () => openSampleSettings(true)));
+    if (sharedShelf && samples?.canManage()) introActions.append(button('管理推荐书架', 'lr-outline lr-manage-samples', () => openSampleSettings()));
+    hero.append(title, introActions);
+
+    const toolbar = el('div', 'lr-shelf-toolbar');
+    const nav = el('nav', 'lr-shelf-tabs');
+    nav.setAttribute('aria-label', '书架分类');
+    for (const [key, label] of [['personal', '我的书架'], ['shared', '推荐书架']]) {
+      if (key === 'shared' && !samples && !sample) continue;
+      const tab = button(label, '', () => {
+        shelfTab = key;
+        shelfQuery = '';
+        openingBook?.abort();
+        notice('');
+        renderShelf();
+        stage.querySelector('[aria-current="page"]')?.focus();
+        if (key === 'shared') void refreshSamples();
+      });
+      if (key === shelfTab) tab.setAttribute('aria-current', 'page');
+      nav.append(tab);
+    }
+    const search = el('input', 'lr-shelf-search');
+    search.type = 'search';
+    search.setAttribute('aria-label', '搜索当前书架');
+    search.placeholder = '搜索书名或作者';
+    search.value = shelfQuery;
+    toolbar.append(nav, search);
 
     const section = el('section', 'lr-library');
-    const heading = el('div', 'lr-section-head');
-    const headingGroup = el('div');
-    headingGroup.append(el('p', 'lr-kicker', 'THE SHELF'), el('h2', '', '我的书架'));
-    const entries = [...Array.from(sampleBooks.values(), book => ({book, shared: true})), ...Array.from(books.values(), book => ({book, shared: false}))];
-    heading.append(headingGroup, el('p', 'lr-count', `${entries.length} 册`));
-    section.append(heading);
+    const count = el('p', 'lr-count');
     const grid = el('ul', 'lr-cards');
-    entries.forEach(({book, shared}, index) => {
+    const empty = el('p', 'lr-shelf-note');
+    const source = sharedShelf ? sampleBooks : books;
+    function draw() {
+      const query = shelfQuery.trim().toLocaleLowerCase();
+      const entries = [...source.values()].filter(book => `${book.title} ${book.author || ''}`.toLocaleLowerCase().includes(query));
+      count.textContent = `${entries.length} 册`;
+      grid.replaceChildren();
+      entries.forEach((book, index) => {
       const card = el('li', 'lr-card');
-      const item = button('', 'lr-card-button', () => openBook(book, shared));
+      const item = button('', 'lr-card-button', () => sharedShelf ? void openShelfBook(book) : openBook(book));
       const meta = el('div', 'lr-card-meta');
       const formatline = el('div', 'lr-card-formatline');
       formatline.append(el('span', 'lr-chip', formatOf(book)));
-      if (shared) formatline.append(el('span', 'lr-sample', '样书'));
-      const progress = loadPref(`${shared && samples ? 'sample' : 'book'}:${book.id}`, {});
+      const progress = loadPref(`${sharedShelf && samples ? 'sample' : 'book'}:${book.id}`, {});
       const chapterCount = chaptersOf(book).length;
-      const readStatus = formatOf(book) === 'PDF' ? (book.pageCount ? `${book.pageCount} 页` : '原版页面') : chapterCount ? `${chapterCount} 章` : '暂无章节';
+      const readStatus = formatOf(book) === 'PDF' ? `${book.pageCount || ''} 页` : chapterCount ? `${chapterCount} 章` : '';
       meta.append(formatline, el('strong', 'lr-card-title', book.title), el('span', 'lr-card-author', book.author || '作者未注明'),
-        el('span', 'lr-card-link', progress.seen ? '继续阅读' : `开始阅读 · ${readStatus}`));
+        el('span', 'lr-card-link', progress.seen ? '继续阅读' : ['开始阅读', readStatus].filter(Boolean).join(' · ')));
       item.append(cover(book, index), meta);
       card.append(item);
       grid.append(card);
-    });
-    if (entries.length) section.append(grid);
-    else section.append(el('p', 'lr-shelf-note', loading ? '正在读取本地书架…' : '书架还空着。导入一本本地电子书开始阅读。'));
-    if (storageLimited) section.append(el('p', 'lr-shelf-note', '当前环境无法使用完整的本地书架存储。请保留源文件。'));
-    if (sampleStatus) section.append(el('p', 'lr-shelf-note', sampleStatus));
-    const foot = el('footer', 'lr-foot');
-    foot.append(el('span', '', '本地导入 · 不上传文件'), el('span', '', 'EPUB / TXT 按卷章阅读；PDF 按原版页面阅读。'));
-    shelf.append(hero, section, foot);
+      });
+      empty.hidden = Boolean(entries.length);
+      empty.textContent = query ? '没有匹配的书籍。' : sharedShelf ? (sampleStatus || '正在读取推荐书架…') : loading ? '正在读取本地书架…' : '导入 EPUB、TXT 或 PDF，开始建立你的书架。';
+    }
+    search.oninput = () => { shelfQuery = search.value; draw(); };
+    draw();
+    section.append(count, grid, empty);
+    if (storageLimited && !sharedShelf) section.append(el('p', 'lr-shelf-note', '当前环境无法使用完整的本地书架存储。请保留源文件。'));
+    shelf.append(hero, toolbar, section);
     stage.replaceChildren(shelf);
     if (restoreHeading) title.focus({preventScroll: true});
   }
@@ -624,12 +656,30 @@ export function mountReader(root, { importBook, sample, samples, openPdfReader, 
     prev.disabled = state.index === 0;
     next.disabled = state.index === state.chapters.length - 1;
     navFoot.append(prev, next);
-    paper.append(navFoot);
     scroller.append(paper);
-    pane.append(toolbar, readingProgress, toc, scroller);
+    pane.append(toolbar, readingProgress, toc, scroller, navFoot);
     layout.append(pane);
     main.append(layout);
     readerScroll = scroller;
+    let tapStart = null;
+    scroller.addEventListener('pointerdown', event => {
+      if (event.pointerType !== 'touch' && !win.matchMedia?.('(max-width: 700px)').matches) return;
+      if (event.target.closest('button, input, a, textarea, select')) return;
+      tapStart = { x: event.clientX, y: event.clientY };
+    }, { passive: true });
+    scroller.addEventListener('pointerup', event => {
+      if (!tapStart) return;
+      const start = tapStart;
+      tapStart = null;
+      if (Math.abs(event.clientX - start.x) > 12 || Math.abs(event.clientY - start.y) > 12) return;
+      if (event.target.closest('button, input, a, textarea, select')) return;
+      const rect = scroller.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const edge = rect.width * 0.28;
+      if (x <= edge) changeChapter(state.index - 1, false);
+      else if (x >= rect.width - edge) changeChapter(state.index + 1, false);
+    }, { passive: true });
+    scroller.addEventListener('pointercancel', () => { tapStart = null; }, { passive: true });
     layout.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || event.isComposing || !showContents) return;
       event.preventDefault();
@@ -706,6 +756,7 @@ export function mountReader(root, { importBook, sample, samples, openPdfReader, 
     readerEpoch += 1;
     chapterRequest?.abort();
     sampleRequest?.abort();
+    openingBook?.abort();
     releaseSettings?.();
     win.removeEventListener('pagehide', savePosition);
     doc.removeEventListener('visibilitychange', onVisibilityChange);

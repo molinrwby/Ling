@@ -3,6 +3,7 @@
   "name": "纯文本编辑器",
   "version": "1.0.0",
   "apiVersion": 2,
+  "tags": ["编辑器", "纯文本"],
   "compat": {
     "minAppVersion": "0.2.0",
     "formatVersion": 2

@@ -406,8 +406,7 @@ export function createCore(store, emit = async () => {}, { collab = null } = {})
       words: countWords(chapter.content) - countWords(current.content),
       characters: countCharacters(chapter.content) - countCharacters(current.content)
     };
-    // The CRDT flush can merge multiple editors; last sender is not reliable attribution.
-    recordRevision(current, chapter, null);
+    recordRevision(current, chapter, actorId);
     // 事件由上层协作适配器统一广播（带 source:'collab'），避免插件把同一份正文计两次。
     return { changed: true, chapter, book, delta, snapshot };
   }

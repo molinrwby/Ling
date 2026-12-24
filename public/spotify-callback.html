@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>随笺听 · Spotify 授权</title>
+<p id="message">正在完成 Spotify 授权…</p>
+<script type="module">
+  const params = new URLSearchParams(location.search);
+  const state = params.get('state') || '';
+  const code = params.get('code');
+  const message = document.querySelector('#message');
+  history.replaceState(null, '', location.pathname);
+  if (/^[A-Za-z0-9_-]{43}$/.test(state) && typeof BroadcastChannel === 'function') {
+    const channel = new BroadcastChannel('ling-spotify-' + state);
+    channel.postMessage({ state, code });
+    channel.close();
+    message.textContent = '可以关闭此窗口，返回翎。';
+    window.close();
+  } else {
+    message.textContent = '无法完成授权，请关闭此窗口并从翎重新连接。';
+  }
+</script>
+</html>

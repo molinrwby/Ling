@@ -63,7 +63,7 @@ const PLUGIN_THEME_TOKENS = {
   gold: '--gold', success: '--success', successSoft: '--success-soft', danger: '--danger', dangerSoft: '--danger-soft', warning: '--warning',
   warningSoft: '--warning-soft', editorColor: '--editor-color', editorBg: '--editor-bg', seal: '--seal'
 };
-const TOPBAR_DEFAULT = ['plugin-header-actions', 'search-btn', 'outline-btn', 'members-btn', 'trash-btn', 'admin-btn', 'theme-btn', 'layout-btn', 'focus-btn', 'extensions-btn'];
+const TOPBAR_DEFAULT = ['plugin-header-actions', 'search-btn', 'outline-btn', 'members-btn', 'trash-btn', 'admin-btn', 'theme-btn', 'layout-btn', 'focus-btn', 'extensions-btn', 'workspace-more-btn'];
 const STATUS_DEFAULT = ['book', 'chapter', 'plugins', 'sync', 'saved', 'palette'];
 const TOOLBAR_META = {
   bold: ['粗体', 'B'], italic: ['斜体', 'I'], underline: ['下划线', 'U'], strike: ['删除线', 'S'], code: ['行内代码', '</>'],
@@ -95,7 +95,7 @@ function defaultPreferences() {
     theme: 'light', themeFallback: 'light', pluginTheme: '', accent: '', bg: '', surface: '', paper: '', text: '', fontFamily: '', fontSize: 19, lineHeight: 1.95, radius: 14, editorWidth: 820,
     sidebarWidth: 292, sidebarCollapsed: false, panelPosition: 'right', topbarOrder: [...TOPBAR_DEFAULT], topbarHidden: [],
     toolbarHidden: [], toolbarOrder: [], statusOrder: [...STATUS_DEFAULT], statusHidden: [], shortcuts: { ...DEFAULT_SHORTCUTS }, pluginShortcuts: {}, pluginLayout: '', pluginLayoutBase: null, savedLayouts: [], language: 'zh',
-    customCss: '', welcomeTitle: '把故事，一字一句写下去。', welcomeSubtitle: '翎是一间只属于你的安静书房。一本书，一章一章，慢慢写。', welcomeNote: '故事，从第一句开始。',
+    pinnedTools: [], customCss: '', welcomeTitle: '把故事，一字一句写下去。', welcomeSubtitle: '翎是一间只属于你的安静书房。一本书，一章一章，慢慢写。', welcomeNote: '故事，从第一句开始。',
     editorDefault: 'markdown', richEditorEnabled: true, autosaveDelay: 900
   };
 }
@@ -105,6 +105,9 @@ function mergePreferences(raw) {
   const result = { ...base, ...src };
   result.shortcuts = { ...base.shortcuts, ...(src.shortcuts && typeof src.shortcuts === 'object' ? src.shortcuts : {}) };
   result.pluginShortcuts = {};
+  result.pinnedTools = Array.isArray(src.pinnedTools)
+    ? [...new Set(src.pinnedTools.filter(key => typeof key === 'string' && /^(panel|view|command):[\w-]{1,64}:[\w-]{1,64}$/.test(key)))].slice(0, 2)
+    : [];
   if (src.pluginShortcuts && typeof src.pluginShortcuts === 'object' && !Array.isArray(src.pluginShortcuts)) {
     for (const [key, combo] of Object.entries(src.pluginShortcuts)) {
       if (/^[A-Za-z0-9_-]{1,64}:[A-Za-z0-9_-]{1,64}$/.test(key) && typeof combo === 'string' && combo.length <= 40) result.pluginShortcuts[key] = combo;
@@ -350,10 +353,7 @@ async function enterApp(user) {
   } : undefined);
   setupEditorBridge(); bindAppEvents();
   await loadPlugins();
-  const saved = (() => { try { return JSON.parse(localStorage.getItem('ling.lastPlace') || 'null'); } catch { return null; } })();
-  // 书架此时还没加载；把记住的书籍/章节直接交给 refreshLibrary，由它拉取后再打开。
-  // 旧实现先在空数组里查找 book，导致刷新后总是退回第一本书且丢掉上次位置。
-  const initialBookId = saved?.bookId || localStorage.getItem('ling.lastBook') || null;
+  const initialBookId = lastWritingPlace()?.bookId || null;
   await refreshLibrary({ bookId: initialBookId });
   connectEvents();
   emitAppEvent('auth:ready', user);
@@ -393,6 +393,10 @@ function applyPreferences() {
   els.appView.classList.toggle('focus-mode', !!state.focusMode);
   els.appView.classList.toggle('sidebar-collapsed', !!P.sidebarCollapsed);
   els.appView.classList.toggle('sidebar-open', !!state.sidebarOpen);
+  const directoryOpen = !state.focusMode && (isMobileViewport() ? state.sidebarOpen : !P.sidebarCollapsed);
+  if (els.sidebar) els.sidebar.inert = !directoryOpen;
+  els.menuBtn?.setAttribute('aria-expanded', String(directoryOpen));
+  els.chapterOutlineBtn?.setAttribute('aria-expanded', String(state.outlineOpen));
   els.appView.dataset.panelPosition = P.panelPosition || 'right';
   els.appView.dataset.language = P.language || 'zh';
   applyTopbarPreferences(); applyStatusPreferences(); applyCustomCss();
@@ -412,7 +416,7 @@ function applyTopbarPreferences() {
 function applyStatusPreferences() {
   const P = state.prefs; const order = completeOrder(P.statusOrder, STATUS_DEFAULT);
   const nodes = new Map($$('#status-items [data-status-key]').map((node) => [node.dataset.statusKey, node]));
-  const hidden = new Set(P.statusHidden); if (P.topbarHidden.includes('plugin-header-actions')) hidden.add('plugins');
+  const hidden = new Set(P.statusHidden);
   const anchor = order.find((key) => !hidden.has(key) && ['sync', 'saved', 'palette'].includes(key)) || '';
   order.forEach((key, index) => {
     const node = nodes.get(key); if (!node) return;
@@ -509,7 +513,7 @@ function applyCustomCss() {
     '.app-view.sidebar-collapsed:not(.sidebar-open) .sidebar{transform:translateX(-102%);}',
     '.app-view.sidebar-collapsed.sidebar-open .sidebar{transform:none!important;box-shadow:18px 0 42px rgba(0,0,0,.32);}',
     '.sidebar-collapsed .workspace{margin-left:0;}',
-    '.focus-mode #topbar,.focus-mode #statusbar{opacity:0;pointer-events:none;}',
+    '.focus-mode #topbar{display:none;}',
     '.focus-mode .editor-toolbar{opacity:.25;}',
     '.focus-mode .editor-toolbar:hover{opacity:1;}'
   ].join('\n');
@@ -596,13 +600,13 @@ function syncInspectorMount() {
   if (typeof cleanup === 'function') { try { cleanup(); } catch (error) { console.error('[plugin inspector cleanup]', error); } }
   els.pluginInspector.hidden = false;
   els.pluginInspector.dataset.panelKey = panel.key;
-  els.pluginInspector.innerHTML = `<header class="plugin-inspector-head"><div class="plugin-inspector-title"><span class="plugin-inspector-glyph" aria-hidden="true">${pluginIcon(panel.icon, '✦')}</span><div><span class="eyebrow">PLUGIN PANEL</span><h2>${esc(panel.title)}</h2>${panel.description ? `<p>${esc(panel.description)}</p>` : ''}</div></div><button type="button" class="ghost icon-btn" data-plugin-inspector-close title="收起插件面板" aria-label="收起插件面板">✕</button></header><div class="plugin-inspector-body"></div>`;
+  els.pluginInspector.innerHTML = `<header class="plugin-inspector-head"><div class="plugin-inspector-title"><span class="plugin-inspector-glyph" aria-hidden="true">${pluginIcon(panel.icon, '✦')}</span><div><h2 tabindex="-1">${esc(panel.title)}</h2>${panel.description ? `<p>${esc(panel.description)}</p>` : ''}</div></div><button type="button" class="ghost icon-btn" data-plugin-inspector-close title="收起插件面板" aria-label="收起插件面板">✕</button></header><div class="plugin-inspector-body"></div>`;
   const body = els.pluginInspector.querySelector('.plugin-inspector-body');
   try {
     const result = panel.mount(body, {
       app: pluginAppFacade(),
       plugin: state.plugins.find((plugin) => plugin.id === panel.pluginId) || { id: panel.pluginId },
-      close: () => { if (state.activeInspectorKey === panel.key) { state.activeInspectorKey = null; syncInspectorMount(); updateChrome(); emitAppEvent('state:changed', getStateForPlugins()); } }
+      close: () => { if (state.activeInspectorKey === panel.key) void toggleInspectorPanel(panel.key); }
     });
     if (typeof result === 'function') state.extra.inspectorCleanup = result;
   } catch (error) {
@@ -616,10 +620,18 @@ async function toggleInspectorPanel(key) {
   if (!panel) { notify('这个插件面板当前不可用。', { type: 'info' }); return; }
   if (!state.chapter || state.activePluginView) { notify('先打开一个章节，再使用插件侧面板。', { type: 'info' }); return; }
   if (isMobileViewport() && state.sidebarOpen) toggleSidebar(false);
-  if (state.activeInspectorKey === key) { state.activeInspectorKey = null; syncInspectorMount(); }
-  else {
+  if (state.activeInspectorKey === key) {
+    state.activeInspectorKey = null;
+    syncInspectorMount();
+    const opener = state.extra.inspectorOpener;
+    state.extra.inspectorOpener = null;
+    if (opener?.isConnected && opener !== document.body && opener.getClientRects().length) opener.focus({ preventScroll: true });
+    else state.editorRuntime?.focus?.();
+  } else {
+    state.extra.inspectorOpener = document.activeElement;
     if (state.outlineOpen) { state.outlineOpen = false; if (els.outlinePanel) els.outlinePanel.hidden = true; }
     state.activeInspectorKey = key; syncInspectorMount();
+    els.pluginInspector?.querySelector('h2')?.focus({ preventScroll: true });
   }
   updateChrome(); emitAppEvent('state:changed', getStateForPlugins());
 }
@@ -680,6 +692,7 @@ function closePluginView() {
 }
 function syncPluginContributions({ persistMissing = true } = {}) {
   state.pluginHost?.mountSlots(els.pluginHeaderActions, els.pluginStatus);
+  renderPinnedTools();
   // 提供主题的插件可能被停用、卸载或加载失败：清掉失效引用，回到应用插件前的内置主题。
   if (persistMissing && state.prefs.pluginTheme && !getPluginTheme(state.prefs.pluginTheme)) {
     state.prefs.pluginTheme = '';
@@ -723,10 +736,11 @@ function pluginAppFacade() {
     getPreferences: () => JSON.parse(JSON.stringify(state.prefs)),
     getActiveChapter: () => state.chapter ? { ...state.chapter, access: state.access } : null,
     saveCurrent: () => saveCurrent(),
+    getEditorSelectionText: () => state.editorRuntime?.getSelectionText?.() || '',
     insertText: (text, options) => insertIntoEditor(text, options),
     notify: (message, options) => notify(message, options),
     openExtensions: (tab = 'tools', panelKey = null) => openDrawer(tab, panelKey),
-    closeExtensions: () => closeDrawer(),
+    closeExtensions: () => closeDrawer({ restoreFocus: true }),
     showCommandPalette: () => openPalette(),
     openBook: (bookId, chapterId) => openChapter(bookId, chapterId),
     createChapter: (bookId, input) => createChapter(bookId, input),
@@ -747,11 +761,8 @@ function bindAppEvents() {
   appEventsBound = true;
   els.topActions?.addEventListener('click', (event) => {
     if (event.target.closest('#plugin-menu-btn')) { togglePluginMenu(); return; }
-    const button = event.target.closest('[data-plugin-action]');
-    if (!button) return;
-    const action = state.pluginHost?.slots?.header?.find((item) => `${item.pluginId}:${item.id}` === button.dataset.pluginAction);
-    if (!action) return;
-    Promise.resolve().then(() => action.onClick({ event, app: pluginAppFacade(), plugin: action.pluginId })).catch((error) => notify(getErrorMessage(error), { type: 'error' }));
+    const pinned = event.target.closest('[data-pinned-tool]');
+    if (pinned) void openDrawerTool(pinned.dataset.pinnedTool, event);
   });
   document.addEventListener('click', (event) => {
     if (els.pluginMenu?.hidden) return;
@@ -764,20 +775,48 @@ function setupEditorBridge() {
 }
 function setSaveState(label, kind = 'saved') {
   if (!els.syncStatus) return;
-  els.syncStatus.textContent = label;
+  if (els.syncStatus.textContent !== label) els.syncStatus.textContent = label;
   els.syncStatus.dataset.state = kind;
+  if (els.savedAt) els.savedAt.textContent = '';
+  const retry = id('retry-save-btn');
+  if (retry) retry.hidden = !state.editorRuntime || !['error', 'offline-error'].includes(kind);
 }
-function updateSavedAt(iso = state.lastSavedAt) {
-  if (!els.savedAt) return;
-  if (state.editorFallback) { els.savedAt.textContent = '原稿未改动'; return; }
-  els.savedAt.textContent = iso ? `已保存 · ${fmtTime(iso)}` : '已保存';
+
+function renderChapterSaveState(session = state.editor?.save) {
+  if (!session) return;
+  if (session.readOnly) { setSaveState('只读查看', 'readonly'); return; }
+  if (session.saving) { setSaveState('保存中…', 'syncing'); return; }
+  const dirty = session.revision > session.serverRevision;
+  const local = dirty && session.localRevision >= session.revision;
+  if (session.titleFailed) {
+    setSaveState('标题保存未确认', 'error');
+  } else if (session.failed) {
+    setSaveState(local ? '本机草稿待同步' : '保存未确认', local ? 'offline' : 'error');
+  } else if (session.connection === 'offline') {
+    setSaveState(local ? '本机草稿待同步' : '离线 · 可继续写', 'offline');
+  } else if (session.connection !== 'ready') {
+    setSaveState('连接书房中…', 'syncing');
+  } else if (dirty || session.titleDirty) {
+    setSaveState('等待保存…', 'syncing');
+  } else {
+    const time = state.lastSavedAt ? ` · ${fmtTime(state.lastSavedAt)}` : '';
+    setSaveState(`已保存到书房${time}`, 'saved');
+  }
+  if (session.failed && local && !session.titleFailed) id('retry-save-btn')?.removeAttribute('hidden');
+}
+
+function scheduleChapterSave(session = state.editor?.save) {
+  if (!session || session.readOnly) return;
+  clearTimeout(session.timer);
+  session.timer = setTimeout(() => {
+    if (state.editor?.save === session) void saveCurrent({ silent: true });
+  }, state.prefs.autosaveDelay);
 }
 function updateStats() {
   const book = activeBook(); const total = book?.wordCount || 0;
   if (els.bookStat) els.bookStat.textContent = book ? `全书 ${total.toLocaleString()} 字` : '全书 0 字';
   if (els.chapterStat) els.chapterStat.textContent = state.chapter ? `本章 ${(activeChapterMeta()?.wordCount || 0).toLocaleString()} 字` : '本章 0 字';
   if (els.extensionsCount) els.extensionsCount.textContent = String(state.plugins.filter((plugin) => plugin.active).length);
-  updateSavedAt();
 }
 function updateChrome() {
   const book = activeBook(); const chapter = state.chapter; const activeView = currentPluginView(); const hasChapter = Boolean(chapter && !activeView);
@@ -789,6 +828,7 @@ function updateChrome() {
   }
   const role = myRole(); const writable = !chapter || state.access?.canWrite !== false;
   const show = (node, flag) => { if (node) node.hidden = !flag; };
+  show(els.returnSearchBtn, hasChapter && state.extra.searchReturn?.chapterId === state.activeChapterId);
   show(els.membersBtn, Boolean(book)); show(els.trashBtn, Boolean(state.user)); show(els.adminBtn, Boolean(isAdmin())); show(els.outlineBtn, Boolean(book) && !activeView); show(els.searchBtn, Boolean(state.books.length));
   const pluginMenuItems = getPluginMenuItems();
   show(els.pluginMenuBtn, pluginMenuItems.length > 0); if (!pluginMenuItems.length) closePluginMenu();
@@ -798,7 +838,16 @@ function updateChrome() {
   if (els.historyBtn) els.historyBtn.disabled = !writable; if (els.historyBtn) els.historyBtn.title = writable ? '历史版本与恢复' : '只读成员可查看？仅编辑者以上可用';
   if (els.docBadge) els.docBadge.textContent = hasChapter ? docTypeLabel(chapter.docType) : '';
   if (els.publishBadge) { const protectedView = Boolean(hasChapter && state.editorFallback); els.publishBadge.hidden = !hasChapter || (writable && !protectedView); els.publishBadge.textContent = protectedView ? '只读保护' : '只读'; els.publishBadge.title = protectedView ? '对应格式的编辑器不可用：仅只读查看与导出，原稿不会降级保存' : '你在本书的角色是查看者'; }
-  if (els['chapterTitle']) { els.chapterTitle.value = chapter?.title || ''; els.chapterTitle.disabled = !writable || !hasChapter || Boolean(state.editorFallback); els.chapterTitle.placeholder = hasChapter ? '章节标题' : ''; }
+  if (els.chapterTitle) {
+    const title = els.chapterTitle;
+    const chapterId = hasChapter ? chapter.id : '';
+    if (title.dataset.chapterId !== chapterId || (!state.editor?.save?.titleDirty && document.activeElement !== title)) {
+      title.value = chapter?.title || '';
+    }
+    title.dataset.chapterId = chapterId;
+    title.disabled = !writable || !hasChapter || Boolean(state.editorFallback);
+    title.placeholder = hasChapter ? '章节标题' : '';
+  }
   if (els.extensionsBtn) els.extensionsBtn.title = state.prefs.language === 'en' ? 'Extensions' : '扩展中心';
   updateStats();
 }
@@ -809,7 +858,9 @@ function connectEvents() {
   const es = new EventSource('/api/events'); state.eventSource = es;
   const syncCloudPlugins = () => { if (cloudPluginGoverned() && state.eventSource === es) void loadPlugins({ quiet: true }); };
   es.addEventListener('ready', () => {
-    state.connection = 'connected'; if (state.connectionState !== 'connected') setSaveState('在线', 'saved');
+    if (state.eventSource !== es) return;
+    state.connection = 'connected';
+    if (!state.chapter) setSaveState('在线', 'saved');
     syncCloudPlugins();
   });
   es.addEventListener('plugins.changed', syncCloudPlugins);
@@ -822,7 +873,7 @@ function connectEvents() {
     es.addEventListener(name, (event) => {
       let payload = null; try { payload = JSON.parse(event.data); } catch { /* ignore */ }
       scheduleLibraryRefresh();
-      if (name === 'chapter.updated' && payload?.chapter?.id === state.activeChapterId && payload.chapter.title && document.activeElement !== els.chapterTitle) { state.chapter.title = payload.chapter.title; updateChrome(); }
+      if (name === 'chapter.updated' && payload?.chapter?.id === state.activeChapterId && payload.chapter.title && !state.editor?.save?.titleDirty && document.activeElement !== els.chapterTitle) { state.chapter.title = payload.chapter.title; updateChrome(); }
       if ((name === 'chapter.deleted' || name === 'chapter.purged') && payload?.chapterId === state.activeChapterId) { closeDrawer(); showWelcome().catch(console.error); }
       if ((name === 'book.deleted' || name === 'book.purged') && payload?.bookId === state.currentBookId && state.activeChapterId) { closeDrawer(); showWelcome().catch(console.error); }
     });
@@ -831,18 +882,15 @@ function connectEvents() {
     let payload = null; try { payload = JSON.parse(event.data); } catch { /* ignore */ }
     scheduleLibraryRefresh();
     if (payload?.chapter?.id === state.activeChapterId) {
-      if (payload.chapter.title && document.activeElement !== els.chapterTitle) state.chapter.title = payload.chapter.title;
-      state.lastSavedAt = new Date().toISOString(); updateSavedAt();
-      if (payload.actorId === state.user?.id || payload.actorId == null) {
-        if (state.connection !== 'offline') setSaveState('已同步', 'saved');
-      }
+      if (payload.chapter.title && !state.editor?.save?.titleDirty && document.activeElement !== els.chapterTitle) state.chapter.title = payload.chapter.title;
     }
     emitAppEvent('chapter:saved', { chapterId: payload?.chapter?.id, delta: payload?.delta, actorId: payload?.actorId });
   });
   es.addEventListener('users.changed', scheduleLibraryRefresh);
   es.onerror = () => {
-    if (es.readyState === EventSource.CLOSED) { state.connection = 'offline'; setSaveState('实时连接中断，正在重试…', 'offline'); }
-    else if (state.connection !== 'offline') { state.connection = 'offline'; setSaveState('连接中…', 'syncing'); }
+    if (state.eventSource !== es) return;
+    state.connection = 'offline';
+    if (!state.chapter) setSaveState('实时连接中断，正在重试…', 'offline');
     // EventSource 不暴露 HTTP 状态；连接失败时轻量确认会话是否还有效。
     // 普通断网时 /auth/me 也会失败（status 0），继续保留离线可写与重连提示。
     if (!state.extra.authProbeTimer) {
@@ -857,21 +905,20 @@ function connectEvents() {
 }
 
 async function refreshLibrary(options = {}) {
-  const { bookId = null, chapterId = null, keepEditor = false } = options;
+  const { bookId = null, chapterId = null } = options;
   const { books } = await api.get('/api/library');
   state.books = books;
-  let book = state.books.find((item) => item.id === (bookId || state.currentBookId)) || state.books[0] || null;
-  if (state.books.length && state.activeChapterId && !state.books.some((item) => item.chapters.some((chapter) => chapter.id === state.activeChapterId))) {
-    if (!keepEditor) { state.activeChapterId = null; }
+  const book = books.find(item => item.id === (bookId || state.currentBookId)) || books[0] || null;
+  const activeBookEntry = state.activeChapterId && books.find(item => item.chapters.some(chapter => chapter.id === state.activeChapterId));
+  if (!activeBookEntry && state.activeChapterId) {
+    void destroyEditor(); state.activeChapterId = null; state.chapter = null; state.access = null;
   }
-  state.currentBookId = book?.id || null;
-  const activeStillExists = state.activeChapterId && state.books.some((item) => item.chapters.some((chapter) => chapter.id === state.activeChapterId));
-  if (!activeStillExists) { destroyEditor(); state.activeChapterId = null; state.chapter = null; state.access = null; }
-  const wantedChapter = chapterId || (activeStillExists ? null : null);
+  if (activeBookEntry) state.currentBookId = activeBookEntry.id;
+  else if (!state.activeChapterId) state.currentBookId = book?.id || null;
   renderSidebar(); renderWelcome(); updateChrome();
-  if (wantedChapter && book?.chapters.some((chapter) => chapter.id === wantedChapter)) await openChapter(book.id, wantedChapter);
-  else if (!activeStillExists) { showWelcome(); }
-  if (book) localStorage.setItem('ling.lastBook', book.id);
+  if (chapterId && book?.chapters.some(chapter => chapter.id === chapterId)) await openChapter(book.id, chapterId);
+  else if (!state.activeChapterId && (state.activePluginView || state.editorRuntime)) await showWelcome();
+  if (state.currentBookId) localStorage.setItem('ling.lastBook', state.currentBookId);
   if (state.outlineOpen) renderOutlinePanel();
   if (state.drawerOpen) renderDrawer();
   if (state.paletteOpen) openPalette(els.paletteInput?.value || '');
@@ -900,14 +947,21 @@ async function hardReloadLibrary({ reloadPreferences = false } = {}) {
 
 function renderSidebar() {
   if (!els.bookList) return;
+  const focused = els.bookList.contains(document.activeElement) ? document.activeElement : null;
   renderPluginNav();
   if (!state.books.length) {
     els.bookList.innerHTML = '<div class="book-empty"><strong>书架还是空的</strong><p>点上面的「新建」，为第一本书起个名字。</p></div>';
     return;
   }
+  if (state.extra.batchBookId !== state.currentBookId) {
+    state.extra.batchBookId = null;
+    state.checkedChapters = new Set();
+  }
   const checked = state.checkedChapters || new Set();
   els.bookList.innerHTML = state.books.map((book) => {
     const active = book.id === state.currentBookId;
+    const editable = ['owner', 'editor'].includes(book.role);
+    const selecting = editable && state.extra.batchBookId === book.id;
     const roleLabel = { owner: '书主', editor: '编辑', viewer: '只读' }[book.role] || '';
     const volumes = book.volumes || [];
     const chapters = book.chapters || [];
@@ -919,9 +973,10 @@ function renderSidebar() {
     } else groups.push({ volume: null, chapters });
     const chapterHtml = (chapter) => {
       const isActive = chapter.id === state.activeChapterId;
-      return `<div class="chapter-row ${isActive ? 'is-active' : ''}" data-action="select-chapter" data-book-id="${esc(book.id)}" data-chapter-id="${esc(chapter.id)}" draggable="true" title="${esc(chapter.title || '未命名章节')}">
-        <input type="checkbox" class="chapter-check" data-action="check-chapter" data-chapter-id="${esc(chapter.id)}" aria-label="选择章节 ${esc(chapter.title || '未命名章节')}" ${checked.has(chapter.id) ? 'checked' : ''}>
-        <span class="chapter-select"><span class="chapter-name">${esc(chapter.title || '未命名章节')}</span><span class="chapter-meta"><span class="chapter-wordcount">${Number(chapter.wordCount || 0).toLocaleString()}</span>${chapter.docType === 'rich' ? '<span class="doc-dot" title="富文本章节">富</span>' : ''}${(chapter.tags || []).slice(0, 2).map((tag) => `<span class="tag-dot">#${esc(tag)}</span>`).join('')}</span></span>
+      const name = esc(chapter.title || '未命名章节');
+      return `<div class="chapter-row ${isActive ? 'is-active' : ''}" data-book-id="${esc(book.id)}" data-chapter-id="${esc(chapter.id)}" draggable="${editable && !selecting}" title="${name}">
+        ${selecting ? `<input type="checkbox" class="chapter-check" data-action="check-chapter" data-chapter-id="${esc(chapter.id)}" aria-label="选择章节 ${name}" ${checked.has(chapter.id) ? 'checked' : ''}>` : ''}
+        <button class="chapter-select" type="button" data-action="select-chapter" data-book-id="${esc(book.id)}" data-chapter-id="${esc(chapter.id)}" ${isActive ? 'aria-current="page"' : ''} aria-label="${name}"><span class="chapter-name">${name}</span><span class="chapter-meta" aria-hidden="true"><span class="chapter-wordcount">${Number(chapter.wordCount || 0).toLocaleString()}</span>${chapter.docType === 'rich' ? '<span class="doc-dot" title="富文本章节">富</span>' : ''}${(chapter.tags || []).slice(0, 2).map((tag) => `<span class="tag-dot">#${esc(tag)}</span>`).join('')}</span></button>
         <button class="chapter-menu" type="button" data-action="chapter-menu" data-book-id="${esc(book.id)}" data-chapter-id="${esc(chapter.id)}" title="章节操作" aria-label="章节操作：${esc(chapter.title || '未命名章节')}">⋯</button>
       </div>`;
     };
@@ -930,18 +985,22 @@ function renderSidebar() {
       : `<div class="chapter-list" data-book-id="${esc(book.id)}">${list.map(chapterHtml).join('')}</div>`).join('');
     return `<section class="book-card ${active ? 'is-active' : ''}" data-book-id="${esc(book.id)}">
       <div class="book-head">
-        <button class="book-select" type="button" data-action="open-book" data-book-id="${esc(book.id)}" title="打开《${esc(book.title || '未命名书籍')}》"><span class="book-title">${esc(book.title || '未命名书籍')}</span><span class="book-sub">${chapters.length} 章 · ${Number(book.wordCount || 0).toLocaleString()} 字 · ${roleLabel}</span></button>
+        <button class="book-select" type="button" data-action="open-book" data-book-id="${esc(book.id)}" aria-expanded="${active}" aria-controls="book-tree-${esc(book.id)}" title="打开《${esc(book.title || '未命名书籍')}》"><span class="book-title">${esc(book.title || '未命名书籍')}</span><span class="book-sub">${chapters.length} 章 · ${Number(book.wordCount || 0).toLocaleString()} 字 · ${roleLabel}</span></button>
         <button class="book-menu" type="button" data-action="book-menu" data-book-id="${esc(book.id)}" title="书籍操作" aria-label="书籍操作：${esc(book.title || '未命名书籍')}">⋯</button>
       </div>
-      <div class="book-body">${groupsHtml}
-        <div class="tree-add-row"><button class="tree-add" type="button" data-action="new-chapter" data-book-id="${esc(book.id)}">＋ 新建章节</button><button class="tree-add" type="button" data-action="new-volume" data-book-id="${esc(book.id)}">＋ 分卷</button></div>
+      <div class="book-body" id="book-tree-${esc(book.id)}" ${active ? '' : 'hidden'}>${groupsHtml}
+        ${editable ? `<div class="tree-add-row"><button class="tree-add" type="button" data-action="new-chapter" data-book-id="${esc(book.id)}">＋ 新建章节</button><button class="tree-add" type="button" data-action="new-volume" data-book-id="${esc(book.id)}">＋ 分卷</button>${chapters.length && !selecting ? `<button class="tree-add" type="button" data-action="batch-start" data-book-id="${esc(book.id)}">批量选择</button>` : ''}</div>` : ''}
       </div>
     </section>`;
   }).join('');
-  if (checked.size) {
+  if (state.extra.batchBookId) {
     const bar = document.createElement('div'); bar.className = 'batch-bar';
-    bar.innerHTML = `<span>已选 ${checked.size} 章</span><button type="button" class="link-btn" data-action="batch-move">移动到分卷</button><button type="button" class="link-btn danger" data-action="batch-delete">删除</button><button type="button" class="link-btn" data-action="batch-clear">取消</button>`;
+    bar.innerHTML = `<span role="status">已选 ${checked.size} 章</span><button type="button" class="link-btn" data-action="batch-move" ${checked.size ? '' : 'disabled'}>移动到分卷</button><button type="button" class="link-btn danger" data-action="batch-delete" ${checked.size ? '' : 'disabled'}>移入回收站</button><button type="button" class="link-btn" data-action="batch-clear">退出</button>`;
     els.bookList.prepend(bar);
+  }
+  if (focused?.dataset.action) {
+    const replacement = $$('[data-action]', els.bookList).find(item => ['action', 'bookId', 'chapterId', 'volumeId'].every(key => item.dataset[key] === focused.dataset[key]));
+    replacement?.focus({ preventScroll: true });
   }
 }
 
@@ -1188,11 +1247,15 @@ function renderWelcome() {
   const books = state.books; const totalWords = books.reduce((sum, book) => sum + (book.wordCount || 0), 0);
   const totalChapters = books.reduce((sum, book) => sum + (book.chapters?.length || 0), 0);
   const recent = books.flatMap((book) => (book.chapters || []).map((chapter) => ({ ...chapter, bookId: book.id, bookTitle: book.title }))).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))).slice(0, 4);
-  const book = activeBook();
-  const nextAction = !books.length ? `<button class="btn btn-primary btn-lg" data-action="new-book">＋ 开始写第一本书</button>` : `<button class="btn btn-primary btn-lg" data-action="new-chapter" data-book-id="${esc(book?.id || books[0].id)}">＋ ${book && !book.chapters?.length ? '写下第一章' : '新建章节'}</button><button class="btn btn-outline" data-action="new-book">＋ 新建书籍</button>`;
-  els.welcomeView.innerHTML = `<section class="welcome-hero">
-      <div class="hero-copy"><p class="eyebrow">写作驾驶舱</p><h1>${esc(P.welcomeTitle || defaultPreferences().welcomeTitle)}</h1><p class="hero-sub">${esc(P.welcomeSubtitle || '')}</p><div class="hero-actions">${continueWritingButton()}${nextAction}</div></div>
-      <div class="hero-art" aria-hidden="true"><div class="paper one"></div><div class="paper two"></div><div class="paper three"><span class="paper-seal">翎</span><span class="paper-title">未完待续</span><span class="paper-sub">翎 · 把故事写下去</span><span class="paper-line"></span><span class="paper-line short"></span><span class="paper-line"></span><span class="paper-cursor"></span></div><p class="art-caption">${esc(P.welcomeNote || '故事，从第一句开始。')}</p></div>
+  const writable = books.filter(item => ['owner', 'editor'].includes(item.role));
+  const target = writable.find(item => item.id === state.currentBookId) || writable[0];
+  const resume = continueWritingButton(recent);
+  const newBook = `<button class="btn ${resume || target ? 'btn-outline' : 'btn-primary btn-lg'}" type="button" data-action="new-book">${books.length ? '＋ 新建书籍' : '＋ 开始写第一本书'}</button>`;
+  const newChapter = target ? `<button class="btn ${resume ? 'btn-outline' : 'btn-primary btn-lg'}" type="button" data-action="new-chapter" data-book-id="${esc(target.id)}">＋ ${target.chapters?.length ? '新建章节' : '写下第一章'}</button>` : '';
+  const defaults = defaultPreferences();
+  const note = P.welcomeNote && P.welcomeNote !== defaults.welcomeNote ? `<p class="hero-sub">${esc(P.welcomeNote)}</p>` : '';
+  els.welcomeView.innerHTML = `<section class="welcome-hero welcome-hero-compact">
+      <div class="hero-copy"><h1>${esc(P.welcomeTitle || defaults.welcomeTitle)}</h1>${P.welcomeSubtitle ? `<p class="hero-sub">${esc(P.welcomeSubtitle)}</p>` : ''}${note}<div class="hero-actions">${resume}${newChapter}${newBook}</div></div>
     </section>
     ${bookshelfMarkup()}
     <div class="shelf-actions"><button class="btn btn-outline btn-sm" type="button" data-action="dashboard-config">自定义首页</button></div>
@@ -1220,14 +1283,43 @@ function renderWelcome() {
   }
 }
 
-function continueWritingButton() {
+function writingPlaceKey() {
+  return `ling.writing-place:${encodeURIComponent(cloudBookroomInfo?.address || '')}:${state.user?.id || 'local'}`;
+}
+function lastWritingPlace() {
   try {
-    const saved = JSON.parse(localStorage.getItem('ling.lastPlace') || 'null');
-    const book = state.books.find(item => item.id === saved?.bookId);
-    const chapter = book?.chapters.find(item => item.id === saved?.chapterId);
-    if (chapter) return `<button class="btn btn-outline" type="button" data-action="open-chapter" data-book-id="${esc(book.id)}" data-chapter-id="${esc(chapter.id)}">继续写作 · ${esc(chapter.title)}</button>`;
-  } catch { /* no usable bookmark */ }
-  return '';
+    return JSON.parse(localStorage.getItem(writingPlaceKey()) || localStorage.getItem('ling.lastPlace') || 'null');
+  } catch { return null; }
+}
+function writingPositionKey(chapterId) { return `${writingPlaceKey()}:${chapterId}`; }
+const restoredWritingRuntimes = new WeakSet();
+function rememberWritingPosition() {
+  const runtime = state.editorRuntime;
+  const chapterId = state.activeChapterId;
+  if (!runtime || !chapterId || els.editorView?.hidden || !restoredWritingRuntimes.has(runtime)) return;
+  const caret = runtime.getWritingPosition?.();
+  const scrollTop = Math.max(0, els.main?.scrollTop || 0);
+  try { localStorage.setItem(writingPositionKey(chapterId), JSON.stringify({ caret, scrollTop, type: runtime.type })); }
+  catch { /* Writing does not depend on local position storage. */ }
+}
+function restoreWritingPosition(chapterId, runtime) {
+  if (state.activeChapterId !== chapterId || state.editorRuntime !== runtime) return;
+  let saved;
+  try {
+    localStorage.setItem(writingPlaceKey(), JSON.stringify({ bookId: state.chapter.bookId || state.currentBookId, chapterId }));
+    saved = JSON.parse(localStorage.getItem(writingPositionKey(chapterId)) || 'null');
+  } catch { return; }
+  if (restoredWritingRuntimes.has(runtime)) return;
+  if (Number.isSafeInteger(saved?.caret) && saved.type === runtime.type && runtime.restoreWritingPosition?.(saved.caret) === false) return;
+  restoredWritingRuntimes.add(runtime);
+  if (els.main) els.main.scrollTop = Number.isFinite(saved?.scrollTop) ? Math.max(0, saved.scrollTop) : 0;
+}
+function continueWritingButton(recent) {
+  const saved = lastWritingPlace();
+  const book = state.books.find(item => item.id === saved?.bookId);
+  const chapter = book?.chapters.find(item => item.id === saved?.chapterId) || recent[0];
+  const bookId = chapter?.bookId || book?.id;
+  return chapter && bookId ? `<button class="btn btn-primary btn-lg" type="button" data-action="resume-chapter" data-book-id="${esc(bookId)}" data-chapter-id="${esc(chapter.id)}">继续写作 · ${esc(chapter.title || '未命名章节')}</button>` : '';
 }
 
 /**
@@ -1321,152 +1413,270 @@ function exportRichFallback(format) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
   notify(format === 'html' ? '已导出富文本排版 HTML（原稿保持不变）。' : '已导出纯文本副本（原稿保持不变）。', { type: 'success' });
 }
-function destroyEditor() {
+let chapterNavigation = null;
+
+function destroyEditor({ preserveNavigation = false } = {}) {
+  if (!preserveNavigation) chapterNavigation = null;
   const runtime = state.editorRuntime;
+  rememberWritingPosition();
+  clearTimeout(state.editor?.save?.timer);
   state.extra.startingEditor = null;
   teardownInspector();
   state.editorRuntime = null; state.editor = null; state.editorFallback = null; state.editorReadOnly = false; state.peers = [];
   if (els.editorToolbar) els.editorToolbar.innerHTML = ''; if (els.editorShell) els.editorShell.innerHTML = '';
   if (els.peerBar) els.peerBar.innerHTML = ''; if (els.outlinePanel) els.outlinePanel.innerHTML = '';
-  if (!runtime) return Promise.resolve();
-  try { return Promise.resolve(runtime.destroy()).catch((error) => console.error(error)); }
+  return disposeEditorRuntime(runtime);
+}
+
+function disposeEditorRuntime(runtime) {
+  try { return Promise.resolve(runtime?.destroy()).catch(console.error); }
   catch (error) { console.error(error); return Promise.resolve(); }
 }
+
+async function confirmEditorDeparture(current) {
+  const editor = state.editor;
+  if (!state.editorRuntime || state.access?.canWrite === false) return true;
+  const saved = await saveCurrent({ silent: true }).catch(() => false);
+  if (!current() || state.editor !== editor) return false;
+  if (saved) return true;
+  const status = els.syncStatus?.textContent;
+  notify(status === '本机草稿待同步'
+    ? '草稿已存到本机。恢复连接并同步后，再离开当前章节。'
+    : '保存尚未确认，已保留当前章节。请重试保存。', { type: 'error' });
+  return false;
+}
+
 async function openChapter(bookId, chapterId, options = {}) {
-  if (!chapterId) return;
+  if (!chapterId) return false;
+  const navigation = {};
+  chapterNavigation = navigation;
+  const current = () => chapterNavigation === navigation && !state.extra.authReloading;
   if (state.activeChapterId === chapterId && state.chapter && state.editorRuntime && !options.force) {
-    state.currentBookId = bookId; state.activePluginView = null; renderPluginView(); renderSidebar(); renderWelcome(); updateChrome(); return;
+    state.currentBookId = state.chapter.bookId || bookId; state.activePluginView = null;
+    renderPluginView(); renderSidebar(); renderWelcome(); updateChrome();
+    return true;
   }
-  if (state.editorRuntime) { await saveCurrent({ silent: true }).catch(() => {}); }
-  destroyEditor(); closeDrawer();
-  let detail;
-  try { detail = (await api.get(`/api/chapters/${encodeURIComponent(chapterId)}`)).chapter; }
-  catch (error) { notify(getErrorMessage(error), { type: 'error' }); await refreshLibrary({ keepEditor: true }); return; }
-  const { books } = await api.get('/api/library'); state.books = books;
-  const book = state.books.find((item) => item.id === bookId) || state.books.find((item) => item.chapters.some((chapter) => chapter.id === chapterId));
-  if (!book) return;
-  state.currentBookId = book.id; state.activeChapterId = chapterId; state.chapter = detail; state.access = { role: detail.access?.role || book.role, canWrite: detail.access?.canWrite !== false };
-  trackShelfBook(book.id);
-  const provider = editorProviderFor(detail.docType);
-  const providerFingerprint = currentEditorProviderFingerprint(detail.docType);
-  const fallbackReason = !provider ? (detail.docType === 'rich' && state.prefs.richEditorEnabled === false ? 'rich-editor-disabled' : `editor-plugin-missing:${detail.docType}`) : null;
-  state.editorFallback = fallbackReason ? { chapterId, docType: detail.docType, reason: fallbackReason } : null;
-  state.editorReadOnly = state.editorFallback !== null;
-  state.activePluginView = null;
-  state.lastSavedAt = detail.updatedAt || null; state.peers = []; state.checkedChapters = new Set();
-  localStorage.setItem('ling.lastBook', book.id); localStorage.setItem('ling.lastPlace', JSON.stringify({ bookId: book.id, chapterId }));
-  renderSidebar(); renderWelcome(); renderPluginView(); updateChrome();
-  if (state.editorFallback) {
-    renderRichReadonlyFallback();
-    setSaveState('只读保护', 'readonly');
-    emitAppEvent('chapter:opened', { bookId: book.id, chapterId, readOnly: true, reason: fallbackReason || state.editorFallback.reason });
-    return;
-  }
-  const editable = state.access.canWrite;
-  const startingEditor = { pluginId: provider.pluginId };
-  state.extra.startingEditor = startingEditor;
-  const mount = els.editor.cloneNode(false);
-  const current = () => state.activeChapterId === chapterId && state.extra.startingEditor === startingEditor &&
-    (!cloudPluginGoverned() || currentEditorProviderFingerprint(detail.docType) === providerFingerprint);
+
+  let runtime = null;
+  let committed = false;
   try {
-    const runtime = await provider.create({
-      chapter: detail, mount, user: state.user, readOnly: !editable,
-      cacheScope: editorCacheScope(),
-      desktop: state.bootstrap?.desktop === true,
-      contributions: {
-        getSelectionActions: () => [{ key: 'ling:chapter-comment', label: '批注', allowReadOnly: true,
-          run: ({ text }) => openChapterComments(text) }, ...(state.pluginHost?.getEditorSelectionActions?.() || [])],
-        getSlashCommands: () => state.pluginHost?.getEditorSlashCommands?.() || [],
-        getEditorBlocks: () => state.pluginHost?.getEditorBlocks?.() || [],
-        app: () => pluginAppFacade(),
-        onError: (message) => notify(message, { type: 'error' })
-      },
-      onStatus: (status) => {
-        if (state.editor?.mount !== mount && !current()) return;
-        if (status && typeof status === 'object' && status.status === 'reset-required') {
-          if (state.extra.resetReloading === chapterId) return;
-          state.extra.resetReloading = chapterId;
-          (async () => {
-            try {
-              await destroyEditor();
-              await clearChapterOfflineCache(chapterId);
-              notify(status.reason || '章节已在别处更新，正在重新载入…', { type: 'info' });
-              await openChapter(book.id, chapterId, { force: true });
-            } catch (error) { console.error(error); notify(`章节重新载入失败：${getErrorMessage(error)}`, { type: 'error' }); }
-            finally { state.extra.resetReloading = null; }
-          })();
-          return;
-        }
-        const securityMessages = {
-          'auth-required': '登录状态已失效，请重新登录。',
-          'access-revoked': status?.reason || '你的访问权限已变更，请重新进入书房。',
-          'access-downgraded': status?.reason || '你的权限已变更，正在重新载入章节。'
-        };
-        if (status && typeof status === 'object' && securityMessages[status.status]) {
-          handleSessionInvalid(securityMessages[status.status]);
-          return;
-        }
-        const statusName = typeof status === 'string' ? status : status?.status;
-        if (statusName === 'connected') { state.connection = 'connected'; setSaveState('连接中…', 'syncing'); }
-        else if (statusName === 'connecting') { if (state.connection !== 'connected') setSaveState('正在连接…', 'syncing'); }
-        else if (statusName === 'disconnected') { state.connection = 'offline'; setSaveState('离线 · 可继续写', 'offline'); }
-      },
-      onSync: () => { if (state.editor?.mount !== mount && !current()) return; state.connection = 'connected'; setSaveState(editable ? '已同步' : '只读查看', editable ? 'saved' : 'readonly'); state.lastSavedAt = state.lastSavedAt || nowIso(); updateSavedAt(); },
-      onPeers: (peers) => { if (state.editor?.mount === mount || current()) { state.peers = peers; renderPeers(peers); } },
-      onError: (message) => notify(message, { type: 'info', duration: 4200 })
-    });
-    if (!current()) { runtime?.destroy(); return; }
-    state.editorRuntime = runtime; state.editor = { runtime, readOnly: !editable, chapterId, pluginId: provider.pluginId, mount }; state.editorReadOnly = !editable;
-    els.editor = mount;
-    els.editorShell.replaceChildren(mount);
-    renderEditorToolbar(); updateChrome();
-    if (state.outlineOpen) { try { await toggleOutlinePanel(true); } catch (error) { console.error(error); } }
-    if (!editable) setSaveState('只读查看', 'readonly');
-    emitAppEvent('chapter:opened', { bookId: book.id, chapterId });
+    const [{ chapter: detail }, { books }] = await Promise.all([
+      api.get(`/api/chapters/${encodeURIComponent(chapterId)}`), api.get('/api/library')
+    ]);
+    if (!current()) return false;
+    const book = books.find(item => item.id === bookId && item.chapters.some(chapter => chapter.id === chapterId))
+      || books.find(item => item.chapters.some(chapter => chapter.id === chapterId));
+    if (!book || !detail) throw new Error('找不到目标章节，或你已经没有访问权限。');
+
+    const provider = editorProviderFor(detail.docType);
+    const fingerprint = currentEditorProviderFingerprint(detail.docType);
+    const readOnly = detail.access?.canWrite === false;
+    const session = {
+      readOnly, connection: navigator.onLine === false ? 'offline' : 'connecting',
+      revision: 0, titleRevision: 0, serverRevision: -1, localRevision: -1, saving: null, failed: false
+    };
+    const mount = els.editor.cloneNode(false);
+    const active = () => state.editor?.mount === mount;
+    let terminal = null;
+    let peers = [];
+    let fallback = provider ? null : {
+      chapterId, docType: detail.docType,
+      reason: detail.docType === 'rich' && state.prefs.richEditorEnabled === false ? 'rich-editor-disabled' : `editor-plugin-missing:${detail.docType}`
+    };
+
+    if (provider) {
+      state.extra.startingEditor = navigation;
+      navigation.pluginId = provider.pluginId;
+      try {
+        runtime = await provider.create({
+          chapter: detail, mount, user: state.user, readOnly,
+          cacheScope: editorCacheScope(),
+          desktop: state.bootstrap?.desktop === true,
+          contributions: {
+            getSelectionActions: () => [{ key: 'ling:chapter-comment', label: '批注', allowReadOnly: true,
+              run: ({ text }) => openChapterComments(text) }, ...(state.pluginHost?.getEditorSelectionActions?.() || [])],
+            getSlashCommands: () => state.pluginHost?.getEditorSlashCommands?.() || [],
+            getEditorBlocks: () => state.pluginHost?.getEditorBlocks?.() || [],
+            app: () => pluginAppFacade(),
+            onError: (message) => { if (active()) notify(message, { type: 'error' }); }
+          },
+          onStatus(status) {
+            if (!active() && !current()) return;
+            const name = typeof status === 'string' ? status : status?.status;
+            if (['reset-required', 'auth-required', 'access-revoked', 'access-downgraded'].includes(name)) {
+              terminal = status;
+              if (!active()) return;
+              if (name !== 'reset-required') { handleSessionInvalid(status.reason || '登录状态或章节权限已变更。'); return; }
+              if (state.extra.resetReloading === chapterId) return;
+              state.extra.resetReloading = chapterId;
+              void (async () => {
+                try {
+                  await destroyEditor();
+                  await clearChapterOfflineCache(chapterId);
+                  notify(status.reason || '章节已在别处更新，正在重新载入…', { type: 'info' });
+                  await openChapter(book.id, chapterId, { force: true });
+                } catch (error) { notify(`章节重新载入失败：${getErrorMessage(error)}`, { type: 'error' }); }
+                finally { state.extra.resetReloading = null; }
+              })();
+              return;
+            }
+            session.connection = name === 'disconnected' ? 'offline' : 'connecting';
+            if (!active()) return;
+            renderChapterSaveState(session);
+            if (session.connection === 'offline' && session.revision > session.serverRevision) scheduleChapterSave(session);
+          },
+          onSync() {
+            if (!active() && !current()) return;
+            session.connection = 'ready';
+            if (active()) {
+              restoreWritingPosition(chapterId, runtime);
+              renderChapterSaveState(session);
+              scheduleChapterSave(session);
+            }
+          },
+          onChange() {
+            session.revision += 1;
+            session.failed = false;
+            if (active()) { renderChapterSaveState(session); scheduleChapterSave(session); }
+          },
+          onPeers(next) {
+            peers = next;
+            if (active()) { state.peers = next; renderPeers(next); }
+          },
+          onError(message) { if (active()) notify(message, { type: 'info', duration: 4200 }); }
+        });
+      } catch (error) {
+        if (!current()) return false;
+        if (state.editorRuntime) throw error;
+        fallback = { chapterId, docType: detail.docType, reason: 'editor-runtime-error', message: getErrorMessage(error) };
+      }
+      if (!current()) return false;
+      if (terminal) throw new Error(terminal.reason || '目标章节的连接或权限发生变化，请重新打开。');
+      if (currentEditorProviderFingerprint(detail.docType) !== fingerprint) throw new Error('编辑器插件已变化，请重新打开章节。');
+    }
+    if (!await confirmEditorDeparture(current) || !current()) return false;
+    if (terminal) throw new Error(terminal.reason || '目标章节的连接或权限发生变化，请重新打开。');
+    if (provider && currentEditorProviderFingerprint(detail.docType) !== fingerprint) throw new Error('编辑器插件已变化，请重新打开章节。');
+
+    // Commit only after the target and the outgoing editor are both ready.
+    void destroyEditor({ preserveNavigation: true });
+    closeDrawer();
+    state.books = books; state.currentBookId = book.id; state.activeChapterId = chapterId; state.chapter = detail;
+    state.access = { role: detail.access?.role || book.role, canWrite: !readOnly };
+    state.editorFallback = fallback; state.editorReadOnly = readOnly || Boolean(fallback);
+    state.activePluginView = null; state.lastSavedAt = detail.updatedAt || null; state.peers = peers; state.checkedChapters = new Set();
+    trackShelfBook(book.id);
+    try {
+      localStorage.setItem('ling.lastBook', book.id);
+      localStorage.setItem('ling.lastPlace', JSON.stringify({ bookId: book.id, chapterId }));
+    } catch { /* local navigation preferences are optional */ }
+    if (runtime && !fallback) {
+      state.editorRuntime = runtime;
+      state.editor = { runtime, readOnly, chapterId, pluginId: provider.pluginId, mount, save: session };
+      els.editor = mount;
+      els.editorShell.replaceChildren(mount);
+    }
+    committed = true;
+    renderSidebar(); renderWelcome(); renderPluginView(); updateChrome();
+    if (fallback) {
+      renderRichReadonlyFallback();
+      setSaveState('只读保护', 'readonly');
+    } else {
+      renderEditorToolbar();
+      renderPeers(peers);
+      renderChapterSaveState(session);
+      restoreWritingPosition(chapterId, runtime);
+      if (session.connection === 'ready' || session.revision > 0) scheduleChapterSave(session);
+    }
+    if (state.outlineOpen) void toggleOutlinePanel(true).catch(console.error);
+    emitAppEvent('chapter:opened', { bookId: book.id, chapterId, readOnly: state.editorReadOnly, reason: fallback?.reason, resume: options.resume === true });
+    return true;
   } catch (error) {
-    if (!current()) return;
-    console.error(error); notify(`编辑器初始化失败：${getErrorMessage(error)}`, { type: 'error', duration: 5000 });
-    state.editorRuntime = null; state.editor = null;
-    state.editorFallback = { chapterId, docType: detail.docType, reason: 'editor-runtime-error', message: getErrorMessage(error) };
-    state.editorReadOnly = true; updateChrome(); renderRichReadonlyFallback(); setSaveState('只读保护', 'readonly');
-    emitAppEvent('chapter:opened', { bookId: book.id, chapterId, readOnly: true, reason: 'editor-runtime-error' });
-  } finally { if (state.extra.startingEditor === startingEditor) state.extra.startingEditor = null; }
-}
-async function showWelcome({ requireSave = false } = {}) {
-  if (state.editorRuntime) {
-    const saved = await saveCurrent({ silent: true }).catch(() => false);
-    if (requireSave && !saved) { notify('保存尚未确认，已保留当前章节。', { type: 'error' }); return; }
+    if (current()) notify(`无法打开章节：${getErrorMessage(error)}`, { type: 'error' });
+    return false;
+  } finally {
+    if (!committed) void disposeEditorRuntime(runtime);
+    if (state.extra.startingEditor === navigation) state.extra.startingEditor = null;
+    if (chapterNavigation === navigation) chapterNavigation = null;
   }
-  destroyEditor(); state.activeChapterId = null; state.chapter = null; state.access = null;
-  state.activePluginView = null;
-  renderSidebar(); renderWelcome(); renderPluginView(); updateChrome(); if (els.syncStatus) els.syncStatus.textContent = ''; if (els.savedAt) els.savedAt.textContent = '';
 }
+
+async function showWelcome() {
+  const navigation = {};
+  chapterNavigation = navigation;
+  const current = () => chapterNavigation === navigation && !state.extra.authReloading;
+  if (!await confirmEditorDeparture(current) || !current()) return false;
+  void destroyEditor(); state.activeChapterId = null; state.chapter = null; state.access = null;
+  state.activePluginView = null;
+  renderSidebar(); renderWelcome(); renderPluginView(); updateChrome();
+  setSaveState(state.connection === 'connected' ? '在线' : '离线', state.connection === 'connected' ? 'saved' : 'offline');
+  return true;
+}
+
 async function saveCurrent(options = {}) {
-  if (state.editorFallback) return true; // 只读保护视图没有未落盘的编辑；导出插件可安全读取已保存的原稿
+  if (state.editorFallback) return true;
   if (!state.chapter || !state.editorRuntime) return false;
   if (state.access?.canWrite === false) return true;
-  if (state.connection !== 'connected') { setSaveState('离线 · 可继续写', 'offline'); return false; }
-  if (typeof state.editorRuntime.flush !== 'function') return true;
-  setSaveState('正在保存…', 'syncing');
-  let ok = false; try { ok = await state.editorRuntime.flush(2600); } catch { ok = false; }
-  if (ok) { state.lastSavedAt = nowIso(); setSaveState('已保存', 'saved'); updateSavedAt(); }
-  else { setSaveState(state.connection === 'connected' ? '保存未确认，请重试' : '离线 · 可继续写', state.connection === 'connected' ? 'error' : 'offline'); if (!options.silent) notify('请保留当前页面并重试保存。若仍失败，请先复制正文，再检查书库和磁盘空间。', { type: 'error' }); }
-  return ok;
+  const { runtime, save: session } = state.editor;
+  clearTimeout(session.timer);
+  let task = session.saving;
+  if (!task) {
+    const revision = session.revision;
+    const titleRevision = session.titleRevision;
+    const chapter = state.chapter;
+    task = (async () => {
+      const [bodySaved, titleSaved] = await Promise.all([
+        Promise.resolve().then(() => runtime.flush(2600)).catch(() => false),
+        saveTitle(chapter, session)
+      ]);
+      session.titleFailed = !titleSaved;
+      if (bodySaved) {
+        session.serverRevision = revision;
+        if (state.editor?.save === session) state.lastSavedAt = nowIso();
+      } else if (session.localRevision < revision && typeof runtime.flushLocal === 'function') {
+        const stored = await Promise.resolve().then(() => runtime.flushLocal()).catch(() => false);
+        if (stored) session.localRevision = revision;
+      }
+      session.failed = !bodySaved && (session.connection !== 'offline' || session.localRevision < revision);
+      return { saved: bodySaved && titleSaved, revision, titleRevision };
+    })();
+    session.saving = task;
+    renderChapterSaveState(session);
+  }
+  const { saved, revision, titleRevision } = await task;
+  if (session.saving === task) session.saving = null;
+  if (state.editor?.save !== session) return false;
+  const currentRevisionSaved = saved && session.serverRevision === session.revision && !session.titleDirty;
+  renderChapterSaveState(session);
+  if (revision !== session.revision || titleRevision !== session.titleRevision) scheduleChapterSave(session);
+  if (!currentRevisionSaved && !options.silent && session.localRevision < session.revision) {
+    notify('保存未确认。请保留当前页面并重试保存。', { type: 'error' });
+  }
+  return currentRevisionSaved;
 }
 function insertIntoEditor(text, options = {}) {
   if (!state.editorRuntime || state.access?.canWrite === false) return false;
   const value = String(text ?? ''); if (!value) return false;
   try { const result = state.editorRuntime.insertText(value, options); state.editorRuntime.focus?.(); return result !== false; } catch (error) { notify(getErrorMessage(error), { type: 'error' }); return false; }
 }
-async function saveTitle() {
-  if (!state.chapter || state.access?.canWrite === false) return;
-  const title = els.chapterTitle.value.trim(); if (!title) { els.chapterTitle.value = state.chapter.title; return; }
-  if (title === state.chapter.title) return;
+async function saveTitle(chapter, session) {
+  if (!session.titleDirty || state.editor?.save !== session) return true;
+  const title = els.chapterTitle.value.trim();
+  if (!title || title === chapter.title) {
+    session.titleDirty = false;
+    els.chapterTitle.value = chapter.title;
+    return true;
+  }
   try {
-    const result = await api.patch(`/api/chapters/${encodeURIComponent(state.chapter.id)}`, { title });
-    if (result?.chapter) state.chapter.title = result.chapter.title;
-    notify('章节标题已更新。', { type: 'success', duration: 1800 }); await refreshLibrary({ keepEditor: true });
-  } catch (error) { notify(getErrorMessage(error), { type: 'error' }); els.chapterTitle.value = state.chapter.title; }
+    const result = await api.patch(`/api/chapters/${encodeURIComponent(chapter.id)}`, { title });
+    if (state.editor?.save !== session) return false;
+    chapter.title = result?.chapter?.title || title;
+    session.titleDirty = els.chapterTitle.value.trim() !== title;
+    const metadata = activeChapterMeta();
+    if (metadata) metadata.title = chapter.title;
+    renderSidebar(); updateChrome();
+    return true;
+  } catch { return false; }
 }
 
 let toolbarTick = null;
@@ -1479,7 +1689,7 @@ function renderEditorToolbar() {
   const sorted = order.length ? [...spec].sort((a, b) => { const ai = order.indexOf(a[0]); const bi = order.indexOf(b[0]); return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi); }) : spec;
   const buttons = sorted.filter(([name]) => !hidden.has(name)).map(([name, label, title]) => `<button class="tool-btn" type="button" data-tool="${esc(name)}" title="${esc(title || TOOLBAR_META[name]?.[0] || name)}" aria-label="${esc(title || TOOLBAR_META[name]?.[0] || name)}" ${state.editorReadOnly ? 'disabled' : ''}>${esc(label)}</button>`);
   const pluginActions = (state.pluginHost?.slots?.editorActions || []).filter((action) => {
-    const types = action.docTypes || ['plain', 'markdown', 'rich']; return types.includes(runtime.type) && !hidden.has(`plugin:${action.pluginId}:${action.id}`);
+    const types = action.docTypes || ['plain', 'markdown', 'rich']; return action.location !== 'chapter-menu' && types.includes(runtime.type) && !hidden.has(`plugin:${action.pluginId}:${action.id}`);
   });
   const extra = pluginActions.map((action) => `<button class="tool-btn plugin-tool-btn" type="button" data-editor-plugin="${esc(`${action.pluginId}:${action.id}`)}" title="${esc(action.title || action.label)}" ${state.editorReadOnly && !action.allowReadOnly ? 'disabled' : ''}>${esc(action.label)}</button>`).join('');
   els.editorToolbar.innerHTML = buttons.join('') + (extra ? `<span class="toolbar-divider" aria-hidden="true"></span>${extra}` : '') + '<span class="toolbar-spacer" aria-hidden="true"></span>';
@@ -1635,21 +1845,55 @@ function renderStoryBoardBody() {
 }
 
 function cleanupPanelMounts() {
+  state.extra.drawerPanel = null;
   for (const cleanup of (state.panelCleanups || []).splice(0).reverse()) { try { cleanup(); } catch (error) { console.error(error); } }
 }
-function setDrawerTab(tab) { state.drawerTab = tab === 'plugins' ? 'plugins' : 'tools'; state.drawerPanelKey = null; renderDrawer(); }
+function setDrawerTab(tab) {
+  state.drawerTab = tab === 'plugins' ? 'plugins' : 'tools';
+  state.drawerPanelKey = null;
+  els.drawerBody.scrollTop = 0;
+  renderDrawer();
+  focusDrawerTab();
+}
+function focusDrawerTab() {
+  $('.drawer-tab.is-active', els.drawer)?.focus({ preventScroll: true });
+}
 function openDrawer(tab = 'tools', panelKey = null) {
   if (!state.user) return;
-  state.drawerOpen = true; state.drawerTab = (tab === 'plugins' || panelKey) ? 'tools' : (tab === 'tools' ? 'tools' : state.drawerTab); if (tab === 'plugins') state.drawerTab = 'plugins';
-  if (panelKey) { state.drawerTab = 'tools'; state.drawerPanelKey = panelKey; }
+  if (panelKey && openPreferredInspector(state.pluginHost?.getPanels?.().find(panel => panel.key === panelKey))) return;
+  if (!state.drawerOpen) {
+    state.extra.drawerOpener = document.activeElement;
+    state.extra.drawerDirectoryScroll = 0;
+  }
+  state.drawerOpen = true;
+  state.drawerTab = !panelKey && tab === 'plugins' ? 'plugins' : 'tools';
+  state.drawerPanelKey = panelKey;
+  els.drawer.inert = false;
+  els.appView.inert = true;
+  id('extensions-btn')?.setAttribute('aria-expanded', 'true');
   els.drawerMask.hidden = false; els.drawer.classList.add('is-open'); els.drawer.setAttribute('aria-hidden', 'false');
-  renderDrawer(); setTimeout(() => els.drawerClose?.focus(), 20); emitAppEvent('state:changed', getStateForPlugins());
+  renderDrawer();
+  const initial = $('[data-tool-detail-title]', els.drawerBody)
+    || (!isMobileViewport() && $('[data-catalog-filter="query"]', els.drawerBody));
+  if (initial) initial.focus({ preventScroll: true });
+  else focusDrawerTab();
+  emitAppEvent('state:changed', getStateForPlugins());
 }
-function closeDrawer() {
+function closeDrawer({ restoreFocus = false } = {}) {
   if (!state.drawerOpen && els.drawer && !els.drawer.classList.contains('is-open')) return;
+  const opener = state.extra.drawerOpener;
+  state.extra.drawerOpener = null;
   state.drawerOpen = false; cleanupPanelMounts();
+  state.drawerPanelKey = null;
+  els.appView.inert = state.modalOpen;
+  if (els.drawer) els.drawer.inert = true;
   els.drawer?.classList.remove('is-open'); els.drawer?.setAttribute('aria-hidden', 'true');
+  id('extensions-btn')?.setAttribute('aria-expanded', 'false');
   if (els.drawerMask) { clearTimeout(state.drawerMaskTimer); state.drawerMaskTimer = setTimeout(() => { if (!state.drawerOpen) els.drawerMask.hidden = true; }, 230); }
+  if (restoreFocus) {
+    const target = opener !== document.body && opener?.isConnected && opener.getClientRects?.().length ? opener : id('extensions-btn');
+    target?.focus?.({ preventScroll: true });
+  }
   emitAppEvent('state:changed', getStateForPlugins());
 }
 // 插件面板历史上用名称（target / download）声明图标；新版入口不携带旧版 SVG sprite，
@@ -1665,6 +1909,7 @@ function pluginIcon(icon, fallback = '✦') {
   return esc(name);
 }
 const extensionFilters = { tools: {}, plugins: {} };
+const extensionStatuses = [['', '全部状态'], ['active', '运行中'], ['disabled', '已停用'], ['error', '有异常']];
 
 function catalogControls(items, filters, management = false) {
   const tags = extensionTags(items);
@@ -1674,7 +1919,8 @@ function catalogControls(items, filters, management = false) {
   const ordered = [...preferred.filter(value => tags.includes(value)), ...tags.filter(value => !preferred.includes(value))];
   const chip = value => `<button type="button" class="extension-chip" data-catalog-tag="${esc(value)}" aria-pressed="${value === tag}">${esc(value || '全部')}</button>`;
   return `<div class="extension-filters">
-    <label>搜索<input type="search" data-catalog-filter="query" placeholder="名称、标签或关键词" value="${esc(filters.query || '')}"></label>
+    <label>${management ? '搜索插件' : '搜索工具'}<input type="search" data-catalog-filter="query" placeholder="名称、标签或关键词" value="${esc(filters.query || '')}"></label>
+    ${management ? `<label>状态<select data-catalog-filter="status">${extensionStatuses.map(([value, label]) => `<option value="${value}" ${value === (filters.status || '') ? 'selected' : ''}>${label}</option>`).join('')}</select></label>` : ''}
     <label>排序<select data-catalog-filter="sort">${extensionSorts.filter(([value]) => management || value !== 'enabled').map(([value, label]) => `<option value="${value}" ${value === (filters.sort || 'default') ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
     <button type="button" class="btn btn-outline btn-sm" data-catalog-reset>清除筛选</button>
     <div class="extension-tag-picker" role="group" aria-label="功能标签">${['', ...ordered.slice(0, 5)].map(chip).join('')}</div>
@@ -1698,8 +1944,11 @@ function bindCatalog(items, filters) {
     const results = filterExtensions(items, filters);
     const shown = new Set(results.map(item => item.key || item.id));
     for (const [key, card] of cards) card.hidden = !shown.has(key);
-    // Order without detaching live plugin panels or disturbing focus in a card.
-    results.forEach((item, index) => { cards.get(item.key || item.id).style.order = String(index); });
+    results.forEach((item, index) => {
+      const card = cards.get(item.key || item.id);
+      const next = list.children[index];
+      if (card !== next) list.insertBefore(card, next || null);
+    });
     $('[data-catalog-count]', root).textContent = `显示 ${results.length} / ${items.length} 项`;
     $('[data-catalog-empty]', root).hidden = results.length > 0;
     for (const chip of chips) chip.setAttribute('aria-pressed', String(chip.dataset.catalogTag === filters.tag));
@@ -1710,7 +1959,7 @@ function bindCatalog(items, filters) {
   });
   for (const chip of chips) chip.onclick = () => { filters.tag = chip.dataset.catalogTag; refresh(); };
   $('[data-catalog-reset]', root).onclick = () => {
-    Object.assign(filters, { query: '', tag: '', sort: 'default' });
+    Object.assign(filters, { query: '', tag: '', sort: 'default', status: '' });
     for (const control of controls) control.value = filters[control.dataset.catalogFilter];
     refresh();
   };
@@ -1719,42 +1968,177 @@ function bindCatalog(items, filters) {
 
 function renderDrawer() {
   if (!state.drawerOpen || !els.drawerBody) return;
-  cleanupPanelMounts();
-  for (const tab of $$('.drawer-tab', els.drawer)) tab.classList.toggle('is-active', tab.dataset.tab === state.drawerTab);
-  if (state.drawerTab === 'plugins') { renderPluginManager(); return; }
-  const panels = state.pluginHost?.getPanels?.() || [];
-  const header = `<p class="drawer-intro">这里是由已启用插件提供的写作工具：每日码字进度、整本书导出、番茄钟……以后想加什么，都可以做成插件。${state.authMode === 'multi' && isAdmin() ? ' <button type="button" class="link-btn" data-drawer-action="reload-plugins">重新加载插件</button>' : ''}</p>`;
-  if (!panels.length) {
-    const errs = state.plugins.filter((plugin) => plugin.active && plugin.error).map((plugin) => `<p class="error-text">${esc(plugin.name)}：${esc(plugin.error)}</p>`).join('');
-    els.drawerBody.innerHTML = `${header}<div class="drawer-empty"><strong>还没有可用的工具</strong><p>启用带界面的插件后，它们会出现在这里。</p>${errs}<button class="btn btn-outline btn-sm" type="button" data-drawer-action="open-manager">去插件管理看看</button></div>`;
+  for (const tab of $$('.drawer-tab', els.drawer)) {
+    const active = tab.dataset.tab === state.drawerTab;
+    tab.classList.toggle('is-active', active);
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    if (active) els.drawerBody.setAttribute('aria-labelledby', tab.id);
+  }
+  if (state.drawerTab === 'plugins') {
+    cleanupPanelMounts();
+    renderPluginManager();
     return;
   }
-  const items = panels.map(panel => ({ ...state.plugins.find(plugin => plugin.id === panel.pluginId),
-    id: panel.pluginId, key: panel.key, name: panel.title, description: panel.description, enabled: true }));
-  const filters = extensionFilters.tools;
-  if (state.drawerPanelKey && !filterExtensions(items, filters).some(item => item.key === state.drawerPanelKey)) {
-    Object.assign(filters, { query: '', tag: '' });
-  }
-  els.drawerBody.innerHTML = header + catalogControls(items, filters) + `<div class="extension-list" data-catalog-list>` + panels.map((panel, index) => `<article class="plugin-card ${state.drawerPanelKey === panel.key ? 'is-highlight' : ''}" data-panel-key="${esc(panel.key)}" data-catalog-key="${esc(panel.key)}"><header class="plugin-card-head"><span class="plugin-icon" aria-hidden="true">${pluginIcon(panel.icon)}</span><div><h3>${esc(panel.title)}</h3><p>${esc(panel.description || '')}</p>${catalogBadges(items[index])}</div></header><div class="plugin-card-body" data-panel-body></div></article>`).join('') + `</div><div class="drawer-empty" data-catalog-empty hidden>没有匹配的工具，试试清除筛选。</div>`;
-  state.panelCleanups = [];
-  for (const panel of panels) {
-    const card = els.drawerBody.querySelector(`.plugin-card[data-panel-key="${CSS.escape(panel.key)}"]`); const body = card?.querySelector('[data-panel-body]'); if (!body) continue;
-    try {
-      const plugin = state.plugins.find((item) => item.id === panel.pluginId);
-      const cleanup = panel.mount(body, { app: pluginAppFacade(), plugin: { ...plugin, id: panel.pluginId } });
-      if (typeof cleanup === 'function') state.panelCleanups.push(cleanup);
-    } catch (error) { console.error(error); body.innerHTML = `<p class="error-text">这个面板加载失败：${esc(getErrorMessage(error))}</p>`; }
-  }
-  bindCatalog(items, filters);
-  if (state.drawerPanelKey) {
-    const card = els.drawerBody.querySelector('.plugin-card.is-highlight');
-    if (card) requestAnimationFrame(() => { try { card.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch { card.scrollIntoView(); } });
+  const panel = (state.pluginHost?.getPanels?.() || []).find(item => item.key === state.drawerPanelKey);
+  if (panel && state.extra.drawerPanel === panel) return;
+  const returnFocus = els.drawerBody.contains(document.activeElement);
+  cleanupPanelMounts();
+  if (panel) {
+    renderDrawerTool(panel);
+    if (returnFocus) $('[data-tool-detail-title]', els.drawerBody)?.focus({ preventScroll: true });
+  } else {
+    state.drawerPanelKey = null;
+    renderDrawerDirectory();
+    if (returnFocus && !els.drawerBody.contains(document.activeElement)) {
+      ($('[data-catalog-filter="query"]', els.drawerBody) || $('.drawer-tab.is-active', els.drawer))?.focus({ preventScroll: true });
+    }
   }
 }
+
+function drawerTools() {
+  const host = state.pluginHost;
+  const items = [];
+  const add = (item, kind, name, description, icon, keywords = []) => {
+    const plugin = state.plugins.find(entry => entry.id === item.pluginId);
+    items.push({ ...plugin, id: item.pluginId, pluginName: plugin?.name, key: `${kind}:${item.key}`, item, kind, name, description, icon, keywords });
+  };
+  for (const panel of host?.getPanels?.() || []) add(panel, 'panel', panel.title, panel.description, panel.icon);
+  for (const view of host?.getViews?.() || []) add(view, 'view', view.title, view.description, view.icon);
+  for (const command of host?.getCommands?.() || []) {
+    if (command.showInTools !== true) continue;
+    try {
+      if (command.availableInTools?.(getStateForPlugins()) === false) continue;
+      add(command, 'command', command.toolTitle || command.title, command.hint, command.icon, command.keywords);
+    } catch (error) { console.error('[plugin tool availability]', error); }
+  }
+  return items;
+}
+
+function renderPinnedTools() {
+  if (!els.pluginHeaderActions) return;
+  els.pluginHeaderActions.querySelectorAll('[data-pinned-tool]').forEach(button => button.remove());
+  const tools = drawerTools();
+  for (const key of state.prefs.pinnedTools) {
+    const tool = tools.find(item => item.key === key);
+    if (!tool) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'top-btn plugin-header-btn';
+    button.dataset.pinnedTool = key;
+    button.title = tool.name;
+    button.textContent = tool.name;
+    els.pluginHeaderActions.append(button);
+  }
+}
+
+function togglePinnedTool(key, button) {
+  const tools = drawerTools();
+  const tool = tools.find(item => item.key === key);
+  if (!tool) return;
+  const existing = state.prefs.pinnedTools;
+  const nextPinned = !existing.includes(key);
+  const pinned = nextPinned ? existing.filter(item => tools.some(entry => entry.key === item)) : existing;
+  if (nextPinned && pinned.length >= 2) {
+    notify('最多固定两个工具。请先取消固定一个工具。', { type: 'info' });
+    return;
+  }
+  commitPreferences({ pinnedTools: nextPinned ? [...pinned, key] : pinned.filter(item => item !== key) });
+  renderPinnedTools();
+  button.setAttribute('aria-pressed', String(nextPinned));
+  button.textContent = nextPinned ? '已固定' : '固定';
+}
+
+function openPreferredInspector(panel) {
+  const key = panel?.inspectorId && `${panel.pluginId}:${panel.inspectorId}`;
+  if (!key || !state.activeChapterId || state.activePluginView || state.focusMode || !getPluginInspectorPanels().some(item => item.key === key)) return false;
+  closeDrawer({ restoreFocus: true });
+  if (state.activeInspectorKey !== key) void toggleInspectorPanel(key);
+  return true;
+}
+
+async function openDrawerTool(key, event) {
+  const tool = drawerTools().find(item => item.key === key);
+  if (!tool) { renderDrawer(); return; }
+  if (tool.kind === 'panel') {
+    if (openPreferredInspector(tool.item)) return;
+    if (!state.drawerOpen) { openDrawer('tools', tool.item.key); return; }
+    state.extra.drawerDirectoryScroll = els.drawerBody.scrollTop;
+    state.drawerPanelKey = tool.item.key;
+    renderDrawer();
+    $('[data-tool-detail-title]', els.drawerBody)?.focus({ preventScroll: true });
+    return;
+  }
+  closeDrawer({ restoreFocus: true });
+  try {
+    if (tool.kind === 'view') await openPluginView(tool.item.key);
+    else await tool.item.run({ event, app: pluginAppFacade(), plugin: tool.item.pluginId });
+  } catch (error) { notify(getErrorMessage(error), { type: 'error' }); }
+}
+
+function returnToDrawerTools() {
+  const key = state.drawerPanelKey;
+  state.drawerPanelKey = null;
+  renderDrawer();
+  els.drawerBody.scrollTop = state.extra.drawerDirectoryScroll || 0;
+  const card = $(`[data-tool-key="${CSS.escape('panel:' + key)}"]`, els.drawerBody);
+  const search = $('[data-catalog-filter="query"]', els.drawerBody);
+  const target = card?.getClientRects().length ? card : search;
+  if (target) target.focus();
+  else focusDrawerTab();
+}
+
+function renderDrawerDirectory() {
+  const items = drawerTools();
+  els.drawerBody.className = 'drawer-body extension-directory';
+  if (!items.length) {
+    els.drawerBody.innerHTML = '<div class="drawer-empty extension-empty"><strong>还没有可用的工具</strong><p>启用带界面的插件后，即可从这里打开。</p><button class="btn btn-outline btn-sm" type="button" data-drawer-action="open-manager">查看插件管理</button></div>';
+    return;
+  }
+  const filters = extensionFilters.tools;
+  els.drawerBody.innerHTML = catalogControls(items, filters) + `<div class="extension-list" data-catalog-list>${items.map(item => `
+    <article class="extension-tool-card" data-catalog-key="${esc(item.key)}">
+      <button class="extension-tool-card-main" type="button" data-drawer-action="open-tool" data-tool-key="${esc(item.key)}" aria-label="${esc(item.name)}">
+        <span class="plugin-icon" aria-hidden="true">${pluginIcon(item.icon)}</span>
+        <span class="extension-tool-card-copy"><strong>${esc(item.name)}</strong>${item.description ? `<small>${esc(item.description)}</small>` : ''}</span>
+        <span class="extension-tool-card-meta" aria-hidden="true">›</span>
+      </button>
+      <button class="extension-tool-pin" type="button" data-drawer-action="pin-tool" data-tool-key="${esc(item.key)}" aria-label="固定 ${esc(item.name)}" aria-pressed="${state.prefs.pinnedTools.includes(item.key)}">${state.prefs.pinnedTools.includes(item.key) ? '已固定' : '固定'}</button>
+    </article>`).join('')}</div><div class="drawer-empty extension-empty" data-catalog-empty hidden>没有匹配的工具。可以换个关键词，或清除筛选。</div>`;
+  bindCatalog(items, filters);
+}
+
+function renderDrawerTool(panel) {
+  state.extra.drawerPanel = panel;
+  els.drawerBody.className = 'drawer-body extension-detail';
+  els.drawerBody.innerHTML = `<div class="extension-detail-head">
+    <button class="btn btn-outline btn-sm extension-back-btn" type="button" data-drawer-action="back-tools">← 返回工具</button>
+    <h3 data-tool-detail-title tabindex="-1">${esc(panel.title)}</h3>
+    ${panel.description ? `<p>${esc(panel.description)}</p>` : ''}
+    </div><div class="extension-detail-body" data-panel-body></div>`;
+  els.drawerBody.scrollTop = 0;
+  const body = $('[data-panel-body]', els.drawerBody);
+  try {
+    const plugin = state.plugins.find(item => item.id === panel.pluginId);
+    const result = panel.mount(body, { app: pluginAppFacade(), plugin: { ...plugin, id: panel.pluginId } });
+    const cleanup = typeof result === 'function' ? result : result?.dispose?.bind(result);
+    if (cleanup) {
+      if (state.extra.drawerPanel === panel) state.panelCleanups = [cleanup];
+      else cleanup();
+    }
+  } catch (error) {
+    console.error(error);
+    body.innerHTML = `<p class="error-text" role="alert">这个面板加载失败：${esc(getErrorMessage(error))}</p><button class="btn btn-outline btn-sm" type="button" data-drawer-action="retry-tool">重试</button>`;
+  }
+}
+
 function renderPluginManager() {
+  els.drawerBody.className = 'drawer-body extension-manager';
   const plugins = state.plugins || [];
   const archived = state.archivedPlugins || [];
   const canManage = isAdmin();
+  const focusBefore = document.activeElement;
+  const previousToggle = els.drawerBody.contains(focusBefore) ? focusBefore.dataset?.pluginToggle : undefined;
   const caps = (plugin) => {
     const items = []; const c = plugin.capabilities || {};
     if (c.server) items.push('服务端'); if (c.client) items.push('界面'); if (c.routes?.length) items.push(`接口 ${c.routes.length}`); if (c.events?.length) items.push(`事件 ${c.events.length}`);
@@ -1791,6 +2175,11 @@ function renderPluginManager() {
     }
     list.insertAdjacentHTML('afterend', '<div class="drawer-empty" data-catalog-empty hidden>没有匹配的插件，试试清除筛选。</div>');
     bindCatalog(plugins, filters);
+  }
+  if (previousToggle) {
+    const next = $(`[data-plugin-toggle="${CSS.escape(previousToggle)}"]`, els.drawerBody);
+    if (next?.getClientRects().length) next.focus({ preventScroll: true });
+    else $('[data-catalog-filter="status"]', els.drawerBody)?.focus({ preventScroll: true });
   }
 }
 function clearCloudPluginContributions(next = []) {
@@ -1944,8 +2333,10 @@ function disposeModalPlugin() {
   try { Promise.resolve(cleanup()).catch(console.error); } catch (error) { console.error(error); }
 }
 function openModal({ title, body = '', submitLabel = '保存', cancelLabel = '取消', onSubmit = null, onAction = null, wide = false, hideActions = false, submitClass = 'btn-primary', modalClass = '', pluginId = null, cleanup = null }) {
+  const opener = modalSession?.opener || document.activeElement;
   disposeModalPlugin();
-  modalSession = { pending: false, pluginId, cleanup };
+  const session = { pending: false, pluginId, cleanup, opener };
+  modalSession = session;
   state.modalOpen = true; state.modalSubmit = onSubmit; state.modalOnAction = onAction;
   els.modalTitle.textContent = title || '';
   els.modalBody.onclick = null; els.modalBody.oninput = null; els.modalBody.onchange = null; els.modalBody.onsubmit = null;
@@ -1955,14 +2346,38 @@ function openModal({ title, body = '', submitLabel = '保存', cancelLabel = '�
   els.modalActions.innerHTML = submitLabel ? `${cancelLabel ? `<button class="btn btn-outline" type="button" data-modal-action="cancel">${esc(cancelLabel)}</button>` : ''}<button class="btn ${submitClass}" type="button" data-modal-submit>${esc(submitLabel)}</button>` : '';
   els.modal.className = `modal${wide ? ' wide' : ''}${modalClass ? ` ${modalClass}` : ''}`;
   els.modal.hidden = false; els.modalMask.hidden = false;
-  requestAnimationFrame(() => { const first = els.modalBody.querySelector('input:not([type="hidden"]):not([disabled]),textarea:not([disabled]),select:not([disabled])'); if (first) first.focus(); });
+  els.appView.inert = true;
+  if (state.drawerOpen) els.drawer.inert = true;
+  requestAnimationFrame(() => {
+    if (modalSession !== session) return;
+    const first = overlayFocusables(els.modalBody).find(item => item.matches('input, textarea, select'));
+    (first || $('[data-modal-action="cancel"]', els.modal) || els.modalClose)?.focus({ preventScroll: true });
+  });
 }
-function closeModal() {
+function closeModal({ restoreFocus = true } = {}) {
   if (!state.modalOpen) return;
+  const opener = modalSession?.opener;
   disposeModalPlugin();
   modalSession = null;
   state.modalOpen = false; state.modalSubmit = null; state.modalOnAction = null; els.modalOnClose = null;
   els.modal.hidden = true; els.modalMask.hidden = true; els.modalBody.onclick = null; els.modalBody.oninput = null; els.modalBody.onchange = null; els.modalBody.onsubmit = null; els.modalBody.innerHTML = ''; els.modalActions.innerHTML = '';
+  els.appView.inert = state.drawerOpen;
+  if (state.drawerOpen) els.drawer.inert = false;
+  if (!restoreFocus) return;
+  if (opener !== document.body && opener?.isConnected && opener.getClientRects?.().length && !opener.closest('[inert]')) {
+    opener.focus({ preventScroll: true });
+  } else if (state.drawerOpen) {
+    focusDrawerTab();
+  } else if (state.editorRuntime?.focus) {
+    state.editorRuntime.focus();
+  } else {
+    els.menuBtn?.focus({ preventScroll: true });
+  }
+}
+
+function overlayFocusables(root) {
+  return $$('button, input, select, textarea, a[href], [tabindex], [contenteditable="true"]', root)
+    .filter(element => element.tabIndex >= 0 && !element.disabled && element.getClientRects().length && !element.closest('[inert], [aria-hidden="true"]'));
 }
 async function submitModal(event) {
   event?.preventDefault?.();
@@ -1988,75 +2403,144 @@ function confirmDialog({ title = '请确认', message, confirmLabel = '确定', 
   });
 }
 function closeContextMenu() {
+  state.extra.contextMenuTrigger?.setAttribute('aria-expanded', 'false');
+  state.extra.contextMenuTrigger = null;
   if (state.menuEl) { state.menuEl.remove(); state.menuEl = null; }
   document.removeEventListener('pointerdown', menuOutside, true);
 }
-function menuOutside(event) { if (state.menuEl && !state.menuEl.contains(event.target)) closeContextMenu(); }
+function menuOutside(event) {
+  if (state.menuEl && !state.menuEl.contains(event.target) && !state.extra.contextMenuTrigger?.contains(event.target)) closeContextMenu();
+}
 function openContextMenu(trigger, items) {
+  if (state.menuEl && state.extra.contextMenuTrigger === trigger) { closeContextMenu(); return; }
   closeContextMenu();
+  closePluginMenu();
   const list = items.filter(Boolean); const menu = document.createElement('div'); menu.className = 'context-menu'; menu.setAttribute('role', 'menu');
   menu.innerHTML = list.map((item, index) => item.sep ? '<hr>' : `<button type="button" role="menuitem" class="${item.danger ? 'danger' : ''}" data-menu-index="${index}">${esc(item.label)}</button>`).join('');
   document.body.appendChild(menu); state.menuEl = menu;
+  state.extra.contextMenuTrigger = trigger;
+  trigger.setAttribute('aria-expanded', 'true');
   const rect = trigger.getBoundingClientRect();
   menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, rect.left))}px`;
   menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, rect.bottom + 4))}px`;
   menu.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-menu-index]'); if (!button) return; const item = list[Number(button.dataset.menuIndex)]; closeContextMenu();
     if (!item?.run) return;
+    trigger.focus({ preventScroll: true });
     try { await item.run(); } catch (error) { notify(getErrorMessage(error), { type: 'error' }); }
+  });
+  const buttons = $$('[role="menuitem"]', menu);
+  buttons[0]?.focus();
+  menu.addEventListener('keydown', (event) => {
+    const index = buttons.indexOf(document.activeElement);
+    const next = { ArrowDown: (index + 1) % buttons.length, ArrowUp: (index - 1 + buttons.length) % buttons.length, Home: 0, End: buttons.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    buttons[next]?.focus();
   });
   setTimeout(() => document.addEventListener('pointerdown', menuOutside, true), 0);
 }
 
+function openWorkspaceMenu(trigger) {
+  const invoke = (idValue) => () => id(idValue)?.click();
+  const chapters = state.chapter && !state.activePluginView;
+  openContextMenu(trigger, [
+    state.books.length && { label: '全文查找', run: invoke('search-btn') },
+    activeBook() && { label: '大纲与卡片', run: invoke(chapters ? 'chapter-outline-btn' : 'outline-btn') },
+    chapters && canEdit() && { label: '历史版本', run: invoke('history-btn') },
+    chapters && { label: '协作审阅', run: invoke('chapter-review-btn') },
+    chapters && !els.convertBtn?.disabled && { label: '转换章节格式', run: invoke('convert-btn') },
+    chapters && { label: '专注写作', run: invoke('focus-btn') },
+    ...(state.pluginHost?.getMenuItems?.() || []).map(item => ({ label: item.label, run: () => item.onClick({ event: null, app: pluginAppFacade(), plugin: item.pluginId }) })),
+    { sep: true },
+    activeBook() && { label: '成员与权限', run: invoke('members-btn') },
+    { label: '回收站', run: invoke('trash-btn') },
+    isAdmin() && { label: '管理书房', run: invoke('admin-btn') },
+    { label: '切换主题', run: invoke('theme-btn') },
+    { label: '界面与排版', run: invoke('layout-btn') },
+    { label: '命令面板', run: () => openPalette() },
+  ]);
+}
+
 function openBookForm(book = null) {
-  const editing = Boolean(book); const docTypes = book?.chapters?.length ? 'disabled' : '';
+  const editing = Boolean(book);
+  const firstBook = !editing && !state.books.length;
+  const lockType = Boolean(book?.chapters?.length);
+  const defaultType = book?.docType || state.prefs.editorDefault || 'markdown';
+  const options = `<label class="field-label">作者 <small>选填</small><input name="author" type="text" maxlength="80" value="${esc(book?.author || '')}" placeholder="笔名或真名"></label>
+    <label class="field-label">简介 <small>选填</small><textarea name="description" rows="3" maxlength="2000" placeholder="故事梗概">${esc(book?.description || '')}</textarea></label>
+    <label class="field-label">默认写作格式<select name="docType" ${lockType ? 'disabled' : ''}>${['plain', 'markdown', 'rich'].map(type => `<option value="${type}" ${type === defaultType ? 'selected' : ''}>${esc(docTypeLabel(type))}</option>`).join('')}</select></label>`;
   openModal({
-    title: editing ? '编辑书籍信息' : '新建一本书', submitLabel: editing ? '保存修改' : '建立书籍',
-    body: `<p class="hint-text">${editing ? '书名、作者与简介都可以随时回来修改。' : '先给故事一个名字，之后随时可以修改。'}</p>
-      <form id="modal-form" class="form-stack"><label class="field-label">书名<input name="title" type="text" maxlength="120" required value="${esc(book?.title || '')}" placeholder="例如：潮汐来信"></label>
-      <label class="field-label">作者 <small>选填</small><input name="author" type="text" maxlength="80" value="${esc(book?.author || '')}" placeholder="笔名或真名"></label>
-      <label class="field-label">简介 <small>选填</small><textarea name="description" rows="3" maxlength="2000" placeholder="一句话，或一段故事梗概。">${esc(book?.description || '')}</textarea></label>
-      <label class="field-label">默认写作格式<select name="docType" ${docTypes}><option value="plain" ${(book?.docType || state.prefs.editorDefault) === 'plain' ? 'selected' : ''}>纯文本 · 不带标记的简洁写作</option><option value="markdown" ${(book?.docType || state.prefs.editorDefault) === 'markdown' || !book && !['plain','rich'].includes(state.prefs.editorDefault) ? 'selected' : ''}>Markdown · 带格式标记的写作</option><option value="rich" ${(book?.docType || state.prefs.editorDefault) === 'rich' ? 'selected' : ''}>富文本 · 所见即所得排版</option></select>${docTypes ? '<small>已有章节的书籍不能直接改默认格式；可以逐章转换。</small>' : '<small>新建章节会沿用这个格式，仍可逐章选择。</small>'}</label><div class="form-error" hidden></div></form>`,
+    title: editing ? '编辑书籍信息' : '新建一本书',
+    submitLabel: editing ? '保存修改' : firstBook ? '开始写作' : '建立书籍',
+    body: `<form id="modal-form" class="form-stack"><label class="field-label">书名<input name="title" type="text" maxlength="120" required value="${esc(book?.title || '')}" placeholder="例如：潮汐来信"></label>
+      ${editing ? options : `<details class="writing-form-options"><summary>作者、简介与默认格式</summary><div class="form-stack">${options}</div></details>`}
+      <div class="form-error" hidden></div></form>`,
     onSubmit: async () => {
-      const form = els.modalBody.querySelector('form'); const data = formToObject(form);
+      const data = formToObject(els.modalBody.querySelector('form'));
       if (!data.title) throw new Error('请填写书名');
+      const details = { title: data.title, author: data.author, description: data.description };
       if (editing) {
-        await api.patch(`/api/books/${encodeURIComponent(book.id)}`, { title: data.title, author: data.author, description: data.description });
-        await refreshLibrary({ bookId: book.id, keepEditor: true }); notify('书籍资料已更新。');
-      } else {
-        const result = await api.post('/api/books', { title: data.title, author: data.author, description: data.description, docType: data.docType || 'markdown' });
-        const created = result.book; const first = created.chapters?.[0]?.id || null;
-        notify(first ? `《${created.title}》已经建立，第一章等你起名。` : `《${created.title}》已经建立。`);
-        await refreshLibrary({ bookId: created.id, chapterId: first });
+        await api.patch(`/api/books/${encodeURIComponent(book.id)}`, details);
+        await refreshLibrary({ bookId: book.id, keepEditor: true });
+        notify('书籍资料已更新。');
+        return;
       }
+      const { book: created } = await api.post('/api/books', { ...details, docType: data.docType || defaultType });
+      let chapterId = created.chapters?.[0]?.id || null;
+      let firstChapterError = null;
+      if (firstBook && !chapterId) {
+        try {
+          const { chapter } = await api.post(`/api/books/${encodeURIComponent(created.id)}/chapters`, {});
+          chapterId = chapter.id;
+        } catch (error) { firstChapterError = error; }
+      }
+      // 提交已经成功，后续加载错误不应把表单留在可重复创建的状态。
+      closeModal();
+      await refreshLibrary({ bookId: created.id, chapterId });
+      if (chapterId) focusChapterBody(chapterId);
+      else if (firstChapterError) notify(`书籍已创建。未能打开第一章：${getErrorMessage(firstChapterError)}`, { type: 'error' });
+      else notify(`《${created.title}》已经建立。`);
     }
   });
 }
+function focusChapterBody(chapterId) {
+  requestAnimationFrame(() => {
+    if (state.activeChapterId === chapterId && !state.modalOpen && canEdit()) state.editorRuntime?.focus?.();
+  });
+}
 function openChapterForm({ bookId = state.currentBookId, volumeId = undefined, chapter = null } = {}) {
-  const book = state.books.find((item) => item.id === bookId); if (!book) return;
+  const book = state.books.find((item) => item.id === bookId);
+  if (!book) return;
   if (!['owner', 'editor'].includes(book.role || '')) { notify('只有书主和编辑者可以新建或修改章节。', { type: 'error' }); return; }
-  const volumes = book.volumes || []; const selectedVolume = volumeId === undefined ? (chapter?.volumeId || '') : (volumeId || '');
+  const volumes = book.volumes || [];
+  const activeVolume = state.chapter?.bookId === book.id ? state.chapter.volumeId : null;
+  const volume = volumeId === undefined ? chapter?.volumeId ?? (!chapter ? activeVolume : null) : volumeId;
+  const selectedVolume = volumes.some(item => item.id === volume) ? volume : '';
+  const defaultType = book.defaultDocType || book.docType || 'markdown';
+  const options = `<label class="field-label">所属分卷<select name="volumeId"><option value="">不放进分卷</option>${volumes.map(item => `<option value="${esc(item.id)}" ${selectedVolume === item.id ? 'selected' : ''}>${esc(item.title)}</option>`).join('')}</select></label>
+    <label class="field-label">标签 <small>用逗号或空格分隔</small><input name="tags" type="text" value="${esc((chapter?.tags || []).join('，'))}" placeholder="例如：主线，雨夜"></label>
+    ${chapter ? '' : `<label class="field-label">写作格式<select name="docType">${['plain','markdown','rich'].map(type => `<option value="${type}" ${type === defaultType ? 'selected' : ''}>${esc(docTypeLabel(type))}</option>`).join('')}</select></label>`}`;
   openModal({
-    title: chapter ? '编辑章节信息' : '新建章节', submitLabel: chapter ? '保存修改' : '创建章节',
+    title: chapter ? '编辑章节信息' : '新建章节',
+    submitLabel: chapter ? '保存修改' : '创建并写作',
     body: `<form id="modal-form" class="form-stack"><label class="field-label">章节标题<input name="title" type="text" maxlength="160" required value="${esc(chapter?.title || '')}" placeholder="例如：第一章 潮起"></label>
-      <label class="field-label">所属分卷<select name="volumeId"><option value="">不放进分卷</option>${volumes.map((volume) => `<option value="${esc(volume.id)}" ${selectedVolume === volume.id ? 'selected' : ''}>${esc(volume.title)}</option>`).join('')}</select></label>
-      <label class="field-label">标签 <small>用逗号或空格分隔</small><input name="tags" type="text" value="${esc((chapter?.tags || []).join('，'))}" placeholder="例如：主线，雨夜"></label>
-      ${chapter ? '' : `<label class="field-label">写作格式<select name="docType">${['plain','markdown','rich'].map((value) => `<option value="${value}" ${book.docType === value ? 'selected' : ''}>${docTypeLabel(value)}${value === 'plain' ? ' · 不带标记' : value === 'markdown' ? ' · 带语法高亮与快捷编辑' : ' · 所见即所得排版'}</option>`).join('')}</select></label>`}
+      ${chapter ? options : `<details class="writing-form-options"><summary>分卷、标签与写作格式</summary><div class="form-stack">${options}</div></details>`}
       <div class="form-error" hidden></div></form>`,
     onSubmit: async () => {
-      const data = formToObject(els.modalBody.querySelector('form')); if (!data.title) throw new Error('请填写章节标题');
+      const data = formToObject(els.modalBody.querySelector('form'));
+      if (!data.title) throw new Error('请填写章节标题');
       const payload = { title: data.title, tags: parseLines(data.tags), volumeId: data.volumeId || null };
       if (chapter) {
         await api.patch(`/api/chapters/${encodeURIComponent(chapter.id)}`, payload);
-        if (state.activeChapterId === chapter.id) { await refreshLibrary({ bookId: book.id, keepEditor: true }); }
-        else await refreshLibrary({ bookId: book.id, keepEditor: true });
+        await refreshLibrary({ bookId: book.id, keepEditor: true });
         notify('章节资料已更新。');
       } else {
-        payload.docType = data.docType || 'markdown';
-        const result = await api.post(`/api/books/${encodeURIComponent(book.id)}/chapters`, payload);
-        await waitForCollaborationReady();
-        await refreshLibrary({ bookId: book.id, chapterId: result.chapter.id });
-        notify(`已新建《${result.chapter.title}》，开始写吧。`);
+        const { chapter: created } = await api.post(`/api/books/${encodeURIComponent(book.id)}/chapters`, { ...payload, docType: data.docType || defaultType });
+        closeModal();
+        await refreshLibrary({ bookId: book.id, chapterId: created.id });
+        if (state.activeChapterId === created.id) focusChapterBody(created.id);
+        else notify(`《${created.title}》已创建，可从章节目录打开。`, { type: 'info' });
       }
     }
   });
@@ -2168,7 +2652,12 @@ function openBookMenu(bookId, trigger) {
     state.authMode === 'local' && { label: '网盘同步…', run: () => openSnapshotSync(book) },
     { label: '成员与权限', run: () => openMembersModal(bookId) },
     book.role === 'owner' && { label: '插件访问授权…', run: () => openBookPluginAccessModal(bookId) },
-    { label: '导出这本书…', run: async () => { await saveCurrent({ silent: true }); state.currentBookId = bookId; renderSidebar(); openDrawer('tools'); notify('在扩展中心里选择导出格式即可。', { type: 'info' }); } },
+    { label: '导出这本书…', run: async () => {
+      if (!(state.pluginHost?.getPanels?.() || []).some(panel => panel.key === 'export-book:export')) {
+        notify('请先在插件管理中启用「导出全书」。', { type: 'info' }); return;
+      }
+      await saveCurrent({ silent: true }); state.currentBookId = bookId; renderSidebar(); openDrawer('tools', 'export-book:export');
+    } },
     book.role === 'owner' && { sep: true },
     book.role === 'owner' && { label: '移入回收站', danger: true, run: () => confirmDeleteBook(book) }
   ]);
@@ -2207,8 +2696,19 @@ async function openBookPluginAccessModal(bookId) {
 function openChapterMenu(bookId, chapterId, trigger) {
   const book = state.books.find((item) => item.id === bookId); const chapter = book?.chapters?.find((item) => item.id === chapterId); if (!book || !chapter) return;
   const editable = ['owner', 'editor'].includes(book.role); const list = book.chapters || []; const index = list.findIndex((item) => item.id === chapterId);
+  const pluginActions = (state.pluginHost?.slots?.editorActions || [])
+    .filter(action => action.location === 'chapter-menu' && action.docTypes.includes(chapter.docType || 'markdown') && (editable || action.allowReadOnly))
+    .map(action => ({
+      label: action.label,
+      async run(event) {
+        if (state.activeChapterId !== chapterId) await openChapter(bookId, chapterId);
+        if (state.activeChapterId !== chapterId || (!action.allowReadOnly && state.editorReadOnly)) return;
+        await action.run({ event, app: pluginAppFacade(), plugin: action.pluginId });
+      }
+    }));
   openContextMenu(trigger, [
     { label: '打开章节', run: async () => { await openChapter(bookId, chapterId); } },
+    ...pluginActions,
     editable && { label: '重命名 / 设置标签…', run: () => openChapterForm({ bookId, chapter }) },
     editable && { sep: true },
     editable && { label: '上移一位', run: index > 0 ? () => reorderChapterBy(bookId, chapterId, -1) : null },
@@ -2315,22 +2815,24 @@ async function openTrashModal() {
 }
 
 /* 全文搜索 */
-async function openSearch(initial = '') {
+async function openSearch(initial = '', filters = null) {
   openModal({
     title: '全文搜索', wide: true, hideActions: true,
     body: `<div class="search-bar"><input id="global-search-input" type="search" placeholder="搜索章节标题、正文或标签…" autocomplete="off" value="${esc(initial)}"><select id="global-search-book" aria-label="限定书籍"><option value="">全部书籍</option>${state.books.map((book) => `<option value="${esc(book.id)}" ${book.id === state.currentBookId ? 'selected' : ''}>${esc(book.title)}</option>`).join('')}</select><select id="global-search-type" aria-label="文档类型"><option value="">全部格式</option><option value="plain">纯文本</option><option value="markdown">Markdown</option><option value="rich">富文本</option></select></div><div class="search-replace-bar"><input id="global-replace-input" type="text" maxlength="1000" placeholder="替换为…（可留空，表示删除匹配文字）" autocomplete="off" aria-label="替换为"><button id="global-replace-btn" class="btn btn-outline btn-sm" type="button" disabled>全部替换</button></div><div id="global-search-summary" class="hint-text">输入关键词，支持跨书、跨章查找。还可在关键词前加 <code>tag:标签</code> 按标签筛选。批量替换只改正文，每章替换前会自动保存历史快照。</div><div id="search-results"></div>`
   });
   const input = els.modalBody.querySelector('#global-search-input'); const bookSelect = els.modalBody.querySelector('#global-search-book'); const typeSelect = els.modalBody.querySelector('#global-search-type');
+  if (filters) { bookSelect.value = filters.bookId; typeSelect.value = filters.docType; }
   const replaceInput = els.modalBody.querySelector('#global-replace-input'); const replaceBtn = els.modalBody.querySelector('#global-replace-btn');
   let seq = 0;
   let lastSearch = null;
   const run = debounce(async () => {
     const raw = input.value.trim(); const summary = els.modalBody.querySelector('#global-search-summary'); const results = els.modalBody.querySelector('#search-results'); if (!results) return;
+    const my = ++seq;
     const tags = []; let q = raw; q = q.replace(/(?:^|\s)tag:([^\s]+)/g, (_, tag) => { tags.push(tag); return ' '; }).trim();
     if (!q && !tags.length) { summary.textContent = '输入关键词，支持跨书、跨章查找。可以在关键词前加 tag:标签。'; results.innerHTML = ''; lastSearch = null; if (replaceBtn) replaceBtn.disabled = true; return; }
-    const my = ++seq; summary.textContent = '正在翻找书稿…'; const params = new URLSearchParams(); if (q) params.set('q', q); if (bookSelect.value) params.set('bookId', bookSelect.value); if (typeSelect.value) params.set('docType', typeSelect.value); if (tags.length) params.set('tags', tags.join(','));
+    summary.textContent = '正在翻找书稿…'; const params = new URLSearchParams(); if (q) params.set('q', q); if (bookSelect.value) params.set('bookId', bookSelect.value); if (typeSelect.value) params.set('docType', typeSelect.value); if (tags.length) params.set('tags', tags.join(','));
     try {
-      const data = await api.get(`/api/search?${params.toString()}`); if (my !== seq) return;
+      const data = await api.get(`/api/search?${params.toString()}`); if (my !== seq || !results.isConnected) return;
       lastSearch = { q, tags, bookId: bookSelect.value || undefined, docType: typeSelect.value || undefined, total: data.total };
       if (replaceBtn) replaceBtn.disabled = !data.total;
       summary.textContent = data.total ? `找到 ${data.total} 个章节${data.limited ? '（只显示前面一部分）' : ''}，共 ${data.results.reduce((sum, hit) => sum + (hit.occurrences || 0), 0)} 处命中。` : '没有找到匹配的章节，换个关键词试试。';
@@ -2365,7 +2867,19 @@ async function openSearch(initial = '') {
       return;
     }
     const hit = event.target.closest('[data-search-book]'); if (!hit) return;
-    closeModal(); await openChapter(hit.dataset.searchBook, hit.dataset.searchChapter);
+    const { searchBook, searchChapter } = hit.dataset;
+    const previous = { query: input.value, bookId: bookSelect.value, docType: typeSelect.value, chapterId: searchChapter };
+    const match = lastSearch?.q;
+    closeModal({ restoreFocus: false });
+    await openChapter(searchBook, searchChapter);
+    if (state.activeChapterId !== searchChapter || state.activePluginView) {
+      await openSearch(previous.query, previous);
+      return;
+    }
+    state.extra.searchReturn = previous;
+    els.returnSearchBtn.hidden = false;
+    state.editorRuntime?.focus?.();
+    if (match) state.editorRuntime?.revealTextMatch?.(match);
   };
   if (initial) run(); else requestAnimationFrame(() => input.focus());
 }
@@ -2506,7 +3020,7 @@ async function waitForCollaborationReady() { await new Promise((resolve) => setT
 
 /* ------------------------------ 界面偏好：主题、布局、快捷键与自定义 CSS ------------------------------ */
 const PREF_TABS = [['appearance', '外观'], ['layout', '布局与主题'], ['toolbar', '工具栏与状态栏'], ['shortcuts', '快捷键'], ['presets', '我的主题'], ['welcome', '欢迎页'], ['css', '自定义 CSS']];
-const TOPBAR_LABELS = { 'plugin-header-actions': '插件顶栏动作', 'search-btn': '搜索', 'outline-btn': '大纲', 'members-btn': '成员', 'trash-btn': '回收站', 'admin-btn': '管理', 'theme-btn': '切换主题', 'layout-btn': '界面与布局', 'focus-btn': '专注模式', 'extensions-btn': '扩展中心' };
+const TOPBAR_LABELS = { 'plugin-header-actions': '固定工具', 'search-btn': '搜索', 'outline-btn': '大纲', 'members-btn': '成员', 'trash-btn': '回收站', 'admin-btn': '管理', 'theme-btn': '切换主题', 'layout-btn': '界面与布局', 'focus-btn': '专注模式', 'extensions-btn': '工具', 'workspace-more-btn': '更多' };
 const STATUS_LABELS = { book: '全书字数', chapter: '本章字数', sync: '同步状态', saved: '保存时间', palette: '命令入口', plugins: '插件状态栏' };
 const LAYOUT_PRESETS = {
   morning: { name: '晨光', theme: 'light', accent: '#b55335', bg: '#f1ede4', surface: '#f7f3eb', paper: '#fffdf8', text: '#222922', fontFamily: '', fontSize: 19, lineHeight: 1.95, radius: 14 },
@@ -3288,6 +3802,21 @@ function bindGlobalEvents() {
   focusExit.addEventListener('click', () => toggleFocus(false)); els.appView.appendChild(focusExit);
   bindPaneResizers();
   bindViewportAdapter();
+  let writingPositionFrame = 0;
+  const scheduleWritingPosition = () => {
+    if (writingPositionFrame) return;
+    const runtime = state.editorRuntime;
+    if (!runtime) return;
+    writingPositionFrame = requestAnimationFrame(() => {
+      writingPositionFrame = 0;
+      if (runtime === state.editorRuntime) rememberWritingPosition();
+    });
+  };
+  els.main?.addEventListener('scroll', scheduleWritingPosition, { passive: true });
+  document.addEventListener('selectionchange', () => {
+    if (els.editor?.contains(window.getSelection()?.focusNode)) scheduleWritingPosition();
+  });
+  window.addEventListener('pagehide', rememberWritingPosition);
   if (typeof ResizeObserver === 'function') {
     const resizeObserver = new ResizeObserver(() => positionEditorResizer());
     for (const node of [els.editorShell, document.querySelector('.editor-stage'), els.editorToolbar, els.pluginInspector, els.outlinePanel]) if (node) resizeObserver.observe(node);
@@ -3315,6 +3844,7 @@ function bindGlobalEvents() {
       case 'layout-btn': openPreferencesModal('appearance'); break;
       case 'focus-btn': toggleFocus(); break;
       case 'extensions-btn': if (state.drawerOpen) closeDrawer(); else openDrawer('tools'); break;
+      case 'workspace-more-btn': openWorkspaceMenu(button); break;
       default: break;
     }
   });
@@ -3349,15 +3879,34 @@ function bindGlobalEvents() {
       } else openShelfBook(button.dataset.bookId);
     }
     else if (action === 'new-chapter') openChapterForm({ bookId: button.dataset.bookId || state.currentBookId || undefined });
-    else if (action === 'open-chapter') { await openChapter(button.dataset.bookId, button.dataset.chapterId); if (isMobileViewport()) toggleSidebar(false); }
+    else if (action === 'open-chapter' || action === 'resume-chapter') {
+      await openChapter(button.dataset.bookId, button.dataset.chapterId, { resume: action === 'resume-chapter' });
+      if (state.activeChapterId !== button.dataset.chapterId) return;
+      if (isMobileViewport()) toggleSidebar(false);
+      if (action === 'resume-chapter') focusChapterBody(button.dataset.chapterId);
+    }
     else if (action === 'open-search') openSearch();
     else if (action === 'open-layout') openPreferencesModal('appearance');
     else if (action === 'open-extensions') openDrawer('tools');
     else if (action === 'open-shortcuts') openPreferencesModal('shortcuts');
   });
-  els.chapterTitle?.addEventListener('change', () => { saveTitle().catch((error) => notify(getErrorMessage(error), { type: 'error' })); });
+  id('retry-save-btn')?.addEventListener('click', () => { void saveCurrent(); });
+  els.chapterTitle?.addEventListener('input', () => {
+    const session = state.editor?.save;
+    if (!session || session.readOnly) return;
+    session.titleRevision += 1;
+    session.titleDirty = true;
+    session.titleFailed = false;
+    renderChapterSaveState(session);
+    scheduleChapterSave(session);
+  });
+  els.chapterTitle?.addEventListener('change', () => { void saveCurrent({ silent: true }); });
   els.chapterTitle?.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); els.chapterTitle.blur(); } });
   els.chapterOutlineBtn?.addEventListener('click', () => toggleOutlinePanel());
+  els.returnSearchBtn?.addEventListener('click', () => {
+    const previous = state.extra.searchReturn;
+    if (previous) void openSearch(previous.query, previous);
+  });
   els.historyBtn?.addEventListener('click', () => { if (!state.chapter) return; if (!canEdit()) { notify('当前角色为只读，不能查看或恢复历史版本。', { type: 'error' }); return; } openHistoryModal(state.activeChapterId); });
   id('chapter-review-btn')?.addEventListener('click', () => { void openChapterComments(); });
   els.convertBtn?.addEventListener('click', () => openConvertDialog(state.chapter));
@@ -3387,20 +3936,39 @@ function bindGlobalEvents() {
     const target = event.target.closest('[data-action]'); if (!target) return;
     const action = target.dataset.action; const bookId = target.dataset.bookId || state.currentBookId; const chapterId = target.dataset.chapterId; const volumeId = target.dataset.volumeId;
     if (action === 'open-book') {
-      const first = state.books.find((book) => book.id === bookId);
-      if (!first) return;
-      trackShelfBook(first.id);
-      if (state.activeChapterId && first.chapters.some((chapter) => chapter.id === state.activeChapterId)) { state.currentBookId = bookId; renderSidebar(); updateChrome(); }
-      else await refreshLibrary({ bookId, chapterId: first.chapters[0]?.id || null });
-      if (isMobileViewport()) toggleSidebar(false);
+      const book = state.books.find(item => item.id === bookId);
+      if (!book) return;
+      if (state.activeChapterId && book.chapters.some(chapter => chapter.id === state.activeChapterId)) {
+        state.currentBookId = bookId; renderSidebar(); updateChrome();
+      } else if (book.chapters.length) {
+        const last = lastWritingPlace();
+        const chapter = (last?.bookId === book.id && book.chapters.find(item => item.id === last.chapterId)) || book.chapters[0];
+        if (!await openChapter(book.id, chapter.id)) return;
+      } else {
+        if (!await showWelcome({ requireSave: true })) return;
+        state.currentBookId = book.id;
+        trackShelfBook(book.id);
+        renderSidebar(); renderWelcome(); updateChrome();
+      }
+      if (isMobileViewport() && state.activeChapterId) toggleSidebar(false);
     } else if (action === 'select-chapter' || action === 'open-chapter') {
-      await openChapter(bookId, chapterId); if (isMobileViewport()) toggleSidebar(false);
+      await openChapter(bookId, chapterId);
+      if (state.activeChapterId === chapterId && isMobileViewport()) toggleSidebar(false);
     } else if (action === 'chapter-menu') openChapterMenu(bookId, chapterId, target);
     else if (action === 'book-menu') openBookMenu(bookId, target);
     else if (action === 'volume-menu') openVolumeMenu(bookId, volumeId, target);
     else if (action === 'new-chapter') openChapterForm({ bookId, volumeId: volumeId || undefined });
     else if (action === 'new-volume') openVolumeForm(bookId);
-    else if (action === 'batch-clear') { state.checkedChapters = new Set(); renderSidebar(); }
+    else if (action === 'batch-start') {
+      if (bookId !== state.currentBookId) return;
+      state.extra.batchBookId = bookId;
+      renderSidebar();
+      $('.chapter-check', els.bookList)?.focus();
+    }
+    else if (action === 'batch-clear') {
+      state.extra.batchBookId = null; state.checkedChapters = new Set(); renderSidebar();
+      $('.book-card.is-active [data-action="batch-start"]', els.bookList)?.focus();
+    }
     else if (action === 'batch-move') { openMoveChaptersModal(state.currentBookId, [...(state.checkedChapters || new Set())]); }
     else if (action === 'batch-delete') {
       const ids = [...(state.checkedChapters || new Set())]; if (!ids.length) return;
@@ -3462,12 +4030,24 @@ function bindGlobalEvents() {
   els.outlinePanel?.addEventListener('input', outlineHandler); els.outlinePanel?.addEventListener('change', outlineHandler);
 
   /* ---------- 扩展中心抽屉 ---------- */
-  els.drawerClose?.addEventListener('click', () => closeDrawer());
-  els.drawerMask?.addEventListener('click', () => closeDrawer());
+  els.drawerClose?.addEventListener('click', () => closeDrawer({ restoreFocus: true }));
+  els.drawerMask?.addEventListener('click', () => closeDrawer({ restoreFocus: true }));
+  els.drawer?.addEventListener('keydown', (event) => {
+    if (!event.target.closest('.drawer-tab')) return;
+    const tabs = ['tools', 'plugins'];
+    const next = { Home: tabs[0], End: tabs[1], ArrowLeft: tabs.find(tab => tab !== state.drawerTab), ArrowRight: tabs.find(tab => tab !== state.drawerTab) }[event.key];
+    if (!next) return;
+    event.preventDefault();
+    setDrawerTab(next);
+  });
   els.drawer?.addEventListener('click', async (event) => {
-    const tab = event.target.closest('.drawer-tab[data-tab]'); if (tab) { state.drawerTab = tab.dataset.tab === 'plugins' ? 'plugins' : 'tools'; state.drawerPanelKey = null; renderDrawer(); return; }
+    const tab = event.target.closest('.drawer-tab[data-tab]'); if (tab) { setDrawerTab(tab.dataset.tab); return; }
     const action = event.target.closest('[data-drawer-action]'); if (!action) return;
-    if (action.dataset.drawerAction === 'open-manager') { state.drawerTab = 'plugins'; state.drawerPanelKey = null; renderDrawer(); }
+    if (action.dataset.drawerAction === 'open-manager') setDrawerTab('plugins');
+    else if (action.dataset.drawerAction === 'open-tool') await openDrawerTool(action.dataset.toolKey, event);
+    else if (action.dataset.drawerAction === 'pin-tool') togglePinnedTool(action.dataset.toolKey, action);
+    else if (action.dataset.drawerAction === 'back-tools') returnToDrawerTools();
+    else if (action.dataset.drawerAction === 'retry-tool') { cleanupPanelMounts(); renderDrawer(); }
     else if (action.dataset.drawerAction === 'reload-plugins') await reloadPlugins();
     else if (action.dataset.drawerAction === 'plugin-settings') await openPluginSettings(action.dataset.pluginId);
     else if (action.dataset.drawerAction === 'plugin-rollback') {
@@ -3496,7 +4076,21 @@ function bindGlobalEvents() {
   });
   els.drawer?.addEventListener('change', async (event) => {
     const toggle = event.target.closest('input[data-plugin-toggle]'); if (!toggle) return;
-    await togglePlugin(toggle.dataset.pluginToggle, toggle.checked);
+    const pluginId = toggle.dataset.pluginToggle;
+    const card = toggle.closest('[data-plugin-card]');
+    toggle.disabled = true;
+    card?.setAttribute('aria-busy', 'true');
+    const busy = document.createElement('small');
+    busy.className = 'plugin-muted';
+    busy.setAttribute('role', 'status');
+    busy.textContent = toggle.checked ? '正在启用…' : '正在停用…';
+    card?.append(busy);
+    await togglePlugin(pluginId, toggle.checked);
+    if (state.drawerOpen && state.drawerTab === 'plugins' && document.activeElement === document.body) {
+      const next = $(`[data-plugin-toggle="${CSS.escape(pluginId)}"]`, els.drawerBody);
+      if (next?.getClientRects().length) next.focus({ preventScroll: true });
+      else $('[data-catalog-filter="status"]', els.drawerBody)?.focus({ preventScroll: true });
+    }
   });
 
   /* ---------- 模态框：取消、遮罩、提交与 Enter 快捷提交 ---------- */
@@ -3556,12 +4150,29 @@ function bindGlobalEvents() {
 
   /* ---------- 键盘：命令面板、保存、专注与 Esc 逐层关闭 ---------- */
   document.addEventListener('keydown', (event) => {
+    const overlay = state.modalOpen ? els.modal : state.drawerOpen ? els.drawer : null;
+    if (overlay && !state.paletteOpen && event.key === 'Tab') {
+      const focusable = overlayFocusables(overlay);
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      const active = document.activeElement;
+      if (first && (!overlay.contains(active) || (event.shiftKey ? active === first : active === last))) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    }
     if (event.key === 'Escape' && !event.isComposing) {
-      if (document.querySelector('.context-menu')) { closeContextMenu(); return; }
+      if (state.menuEl) {
+        const trigger = state.extra.contextMenuTrigger;
+        event.preventDefault();
+        closeContextMenu();
+        trigger?.focus({ preventScroll: true });
+        return;
+      }
       if (els.pluginMenu && !els.pluginMenu.hidden) { event.preventDefault(); closePluginMenu(); return; }
       if (state.paletteOpen) { event.preventDefault(); closePalette(); return; }
       if (state.modalOpen) { event.preventDefault(); closeModal(); return; }
-      if (state.drawerOpen) { event.preventDefault(); closeDrawer(); return; }
+      if (state.drawerOpen) { event.preventDefault(); closeDrawer({ restoreFocus: true }); return; }
       if (state.focusMode) { event.preventDefault(); toggleFocus(false); return; }
       if (state.sidebarOpen) { toggleSidebar(false); return; }
     }

@@ -14,3 +14,14 @@ body:has(#app-view.ling-ebook-reading) > :is(.selection-toolbar, .slash-menu) { 
 .ling-ebook-host .lr-reader:has(.lr-reader-grid) { height:100%; }
 .ling-ebook-host .lr-reader-grid { height:100%; }
 .ling-ebook-host .lr-reader-grid .lr-scroll { flex:1; min-height:0; height:auto; }
+.ling-reader .lr-shelf-head, .ling-reader .lr-shelf-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+.ling-reader .lr-shelf-head { border-bottom:1px solid var(--lr-line, var(--border)); padding-block:10px 16px; }
+.ling-reader .lr-shelf-head h1 { margin:0; font-size:clamp(1.65rem, 4vw, 2.4rem); }
+.ling-reader .lr-shelf-head .lr-hero-actions { margin:0; }
+.ling-reader .lr-shelf-toolbar { margin:16px 0 12px; }
+.ling-reader .lr-shelf-tabs { display:flex; gap:6px; }
+.ling-reader .lr-shelf-tabs [aria-current] { background:var(--accent-soft); color:var(--accent); }
+.ling-reader .lr-shelf-search { font:inherit; color:inherit; background:var(--surface); border:1px solid var(--border); border-radius:9px; padding:8px 12px; max-width:100%; }
+.ling-reader .lr-shelf-upload { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+.ling-reader .lr-sample-settings li { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+body:has(#app-view.ling-ebook-reading) > .wf-chat-layer { display:none; }

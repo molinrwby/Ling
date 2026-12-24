@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
  * 演示三件事：
  * 1. ctx.route：提供插件自己的 HTTP 接口（最终地址是 /api/ext/inspiration-inbox/items）；
  * 2. ctx.storage：把数据持久化到 data/plugin-data/<插件 id>.json；
- * 3. ctx.on：监听核心写作事件，例如书籍被删除时顺手清理它的灵感。
+ * 3. ctx.on：监听核心写作事件，在书籍彻底删除后清理当前用户的灵感。
  */
 
 const MAX_ITEMS = 200;
@@ -91,12 +91,8 @@ export function activate(ctx) {
     return { ok: true, items: next };
   });
 
-  // 书籍被删除后，不留下它的灵感数据（插件侧清理）。
-  ctx.on('book.deleted', async ({ book }) => {
-    if (!book || !book.id) return;
-    const inbox = readInbox();
-    if (!Object.prototype.hasOwnProperty.call(inbox, book.id)) return;
-    delete inbox[book.id];
-    ctx.storage.set('inbox', inbox);
+  // 移入回收站可撤销，只有彻底删除后才能丢弃当前用户的灵感。
+  ctx.on('book.purged', ({ bookId }) => {
+    if (normalizeBookId(bookId) && itemsFor(bookId).length) saveItems(bookId, []);
   });
 }

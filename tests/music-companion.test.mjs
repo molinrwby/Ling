@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, webcrypto } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
 import { activate, parseMusic } from '../plugins/music-companion/client.js';
 import { attachCloudMusic, RECOMMENDATION_POLL_MS } from '../plugins/music-companion/cloud-client.mjs';
+import { audioRange, createMusicLibrary } from '../plugins/music-companion/music-library.mjs';
+import { createSpotifyPlayback, spotifyPlaybackBody, spotifyRedirectUri } from '../plugins/music-companion/spotify-playback.mjs';
 
 const id = '37i9dQZF1DWZeKCadgRdKQ';
 test('网易云：分享文案、哈希路由和移动端地址只保留作品 ID', () => {
@@ -32,12 +39,12 @@ function checkVolumeFallback(t, userAgent, guidance) {
     if (!nodes.has(key)) nodes.set(key, { hidden: true, after() {}, focus() {}, replaceChildren(...children) { this.children = children; }, scrollIntoView() { this.scrolled = true; } });
     return nodes.get(key);
   };
-  const mute = [element('mute-card'), element('mute-mini')];
+  const mute = [element('mute-card')];
   const frame = {};
   element('[data-player]').children = [frame];
   const dock = {
     hidden: true, setAttribute() {}, querySelector: element,
-    querySelectorAll: selector => selector === '[data-mute]' ? mute : selector === '[data-open-link] input' ? [element('link'), element('note')] : []
+    querySelectorAll: selector => selector === '[data-mute]' ? mute : selector === '[data-load-link] input' ? [element('link'), element('note')] : []
   };
   const location = { href: 'http://127.0.0.1:4317/' };
   const globals = { window: { navigator: { userAgent }, location }, document: { createElement: () => dock, body: { append() {} } }, localStorage: { getItem: () => null } };
@@ -48,7 +55,7 @@ function checkVolumeFallback(t, userAgent, guidance) {
   }
   activate({ app: { getState: () => ({}) }, ui: { addHeaderAction() {}, addCommand() {} } });
   assert.equal(element('[data-volume]').hidden, true);
-  for (const button of mute) {
+  for (const button of [element('[data-volume-help]')]) {
     button.onclick();
     assert.equal(location.href, 'http://127.0.0.1:4317/');
     assert.equal(element('[data-player]').children[0], frame);
@@ -60,6 +67,110 @@ function checkVolumeFallback(t, userAgent, guidance) {
 
 test('Windows 无音量桥接时，音量按钮保留播放器并指向音量合成器', t => {
   checkVolumeFallback(t, 'Windows NT 10.0', /音量合成器/);
+});
+
+test('Spotify 网页播放使用 PKCE 授权并对网页设备调节实际音量', async () => {
+  assert.equal(spotifyRedirectUri(new URL('http://localhost:4317/')), null);
+  assert.equal(spotifyRedirectUri(new URL('http://127.0.0.1:4317/')), 'http://127.0.0.1:4317/spotify-callback.html');
+  assert.equal(spotifyPlaybackBody('https://example.com/track/' + id), null);
+  assert.deepEqual(spotifyPlaybackBody('https://open.spotify.com/album/' + id), { context_uri: 'spotify:album:' + id });
+  let authorizeUrl;
+  let channel;
+  let popupClosed = false;
+  let player;
+  const calls = [];
+  class Player {
+    constructor(options) { this.options = options; this.events = new Map(); player = this; }
+    addListener(name, callback) { this.events.set(name, callback); }
+    async connect() { this.events.get('ready')({ device_id: 'web device' }); return true; }
+    async activateElement() { calls.push('activate'); }
+    async setVolume(value) { calls.push(value); }
+    async pause() { calls.push('pause'); }
+    disconnect() { calls.push('disconnect'); }
+  }
+  const browser = {
+    crypto: webcrypto, btoa, isSecureContext: true, location: new URL('https://writing.example/'), Spotify: { Player },
+    open: () => ({
+      location: { replace(url) {
+        authorizeUrl = new URL(url);
+        const state = authorizeUrl.searchParams.get('state');
+        assert.equal(channel.name, 'ling-spotify-' + state);
+        channel.onmessage({ data: { state: 'different', code: 'ignored' } });
+        channel.onmessage({ data: { state, code: 'fixture-code' } });
+      } },
+      close() { popupClosed = true; }
+    }),
+    BroadcastChannel: class {
+      constructor(name) { this.name = name; channel = this; }
+      close() {}
+    },
+    fetch: async (url, options) => {
+      if (url.endsWith('/api/token')) {
+        assert.equal(options.body.get('code'), 'fixture-code');
+        assert.equal(options.body.get('redirect_uri'), 'https://writing.example/spotify-callback.html');
+        const challenge = createHash('sha256').update(options.body.get('code_verifier')).digest('base64url');
+        assert.equal(challenge, authorizeUrl.searchParams.get('code_challenge'));
+        assert.equal(authorizeUrl.searchParams.get('code_challenge_method'), 'S256');
+        return Response.json({ access_token: 'fixture-access', refresh_token: 'fixture-refresh', expires_in: 3600 });
+      }
+      assert.equal(new URL(url).searchParams.get('device_id'), 'web device');
+      assert.equal(options.headers.Authorization, 'Bearer fixture-access');
+      assert.deepEqual(JSON.parse(options.body), { uris: ['spotify:track:' + id] });
+      return new Response(null, { status: 204 });
+    }
+  };
+  const spotify = createSpotifyPlayback({ clientId: 'a'.repeat(32), browser });
+  await spotify.connect(0.7);
+  assert.equal(player.options.volume, 0.7);
+  assert.equal(popupClosed, true);
+  assert.equal(spotify.connected, true);
+  await spotify.play('https://open.spotify.com/track/' + id);
+  await spotify.setVolume(0.25);
+  await spotify.pause();
+  spotify.disconnect();
+  assert.equal(spotify.connected, false);
+  assert.deepEqual(calls, ['activate', 0.25, 'pause', 'disconnect']);
+});
+
+test('今日歌单在北京时间零点换日，曲库音频由管理员手动删除', async t => {
+  const parent = path.resolve(os.tmpdir());
+  const root = await mkdtemp(path.join(parent, 'ling-daily-fixture-'));
+  assert.equal(path.dirname(root), parent);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let now = new Date('2026-12-23T15:59:59Z');
+  const library = createMusicLibrary(root, { clock: () => now });
+  function upload(name, content, authorize = () => {}) {
+    const request = Readable.from([Buffer.from(content.slice(0, 2)), Buffer.from(content.slice(2))]);
+    request.headers = { 'content-type': 'application/octet-stream' };
+    return library.upload(request, name, authorize);
+  }
+  await assert.rejects(upload('未知.ncm', 'ID3 fixture audio'), { code: 'UNSUPPORTED_MEDIA_TYPE' });
+  await assert.rejects(upload('错误.mp3', 'non-audio payload'), { code: 'VALIDATION_ERROR' });
+  await assert.rejects(upload('会话已撤销.mp3', 'ID3 fixture audio', () => { throw Error('revoked'); }), /revoked/);
+  assert.deepEqual(await readdir(root), []);
+  const { track } = await upload('雨声.mp3', 'ID3 fixture audio');
+  assert.equal((await upload('重复.mp3', 'ID3 fixture audio')).created, false);
+  assert.equal(await readFile(library.resolve(track.id, true).file, 'utf8'), 'ID3 fixture audio');
+  assert.equal(library.resolve(track.id, false), null);
+  assert.equal(library.resolve('../unmanaged', true), null);
+  const date = library.daily().date;
+  assert.equal(date, '2026-12-23');
+  library.publish({ date, expectedId: null, title: '雨夜写作', trackIds: [track.id] });
+  assert.deepEqual(library.daily().tracks, [track]);
+  assert.ok(library.resolve(track.id, false));
+  assert.throws(() => library.remove(track.id), { code: 'TRACK_IN_PLAYLIST' });
+  now = new Date('2026-12-23T16:00:00Z');
+  assert.deepEqual(library.daily(), { date: '2026-12-24', playlist: null, tracks: [] });
+  assert.throws(() => library.publish({ date, expectedId: null }), { code: 'PLAYLIST_CHANGED' });
+  assert.equal(library.resolve(track.id, false), null);
+  now = new Date('2026-12-27T04:00:00Z');
+  assert.equal(await readFile(library.resolve(track.id, true).file, 'utf8'), 'ID3 fixture audio');
+  library.remove(track.id);
+  assert.deepEqual(library.library(), []);
+  assert.equal((await upload('重新加入.mp3', 'ID3 fixture audio')).created, true);
+  assert.deepEqual(audioRange('bytes=5-7', 10), { start: 5, end: 7 });
+  assert.deepEqual(audioRange('bytes=-2', 10), { start: 8, end: 9 });
+  assert.equal(audioRange('bytes=11-', 10), false);
 });
 
 test('安卓端无音量桥接时，音量按钮保留播放器并提示设备音量键', t => {
