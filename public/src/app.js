@@ -2667,31 +2667,121 @@ async function openBookPluginAccessModal(bookId) {
   const book = state.books.find((item) => item.id === bookId); if (!book) return;
   let data;
   try { data = await api.get(`/api/books/${encodeURIComponent(bookId)}/plugin-access`); }
-  catch (error) { notify(getErrorMessage(error), { type: 'error' }); return; }
+  catch (error) {
+    if (error?.status === 404) await refreshLibrary({ keepEditor: true });
+    notify(getErrorMessage(error), { type: 'error' }); return;
+  }
   const grants = Array.isArray(data?.grants) ? data.grants : [];
-  const plugins = state.plugins.filter((plugin) => plugin.enabled && plugin.capabilities?.manuscripts === true);
   const byId = new Map(grants.map((grant) => [String(grant.pluginId), grant]));
-  const choices = plugins.map((plugin) => {
-    const grant = byId.get(plugin.id) || {};
+  const known = state.plugins.filter((plugin) => plugin.capabilities?.manuscripts === true);
+  const knownIds = new Set(known.map((plugin) => plugin.id));
+  const entries = [
+    ...known.map((plugin) => ({ id: plugin.id, name: plugin.name || plugin.id, status: plugin.enabled ? '' : '已停用' })),
+    ...grants.filter((grant) => !knownIds.has(String(grant.pluginId))).map((grant) => ({ id: String(grant.pluginId), name: String(grant.pluginId), status: '未加载' }))
+  ];
+  const chapters = (book.chapters || []).filter((chapter) => !chapter.trashedAt);
+  const validChapterIds = new Set(chapters.map((chapter) => chapter.id));
+  const choices = entries.map((entry) => {
+    const grant = byId.get(entry.id) || {};
     const audience = grant.audience === 'members' ? 'members' : 'self';
     const access = ['metadata', 'preview', 'read'].includes(grant.access) ? grant.access : '';
-    return `<fieldset class="plugin-access-row"><legend>${esc(plugin.name || plugin.id)} <small>${esc(plugin.id)}</small></legend><label class="field-label">可访问范围<select name="audience" data-plugin-access-audience="${esc(plugin.id)}"><option value="self" ${audience === 'self' ? 'selected' : ''}>仅我</option><option value="members" ${audience === 'members' ? 'selected' : ''}>本书成员</option></select></label><label class="field-label">访问级别<select name="access" data-plugin-access-level="${esc(plugin.id)}"><option value="">拒绝访问</option><option value="metadata" ${access === 'metadata' ? 'selected' : ''}>仅书籍/章节元数据</option><option value="preview" ${access === 'preview' ? 'selected' : ''}>正文摘要预览</option><option value="read" ${access === 'read' ? 'selected' : ''}>读取完整正文</option></select></label><p class="hint-text">默认拒绝。授权仅对声明 manuscriptAccess: true 的插件生效。</p></fieldset>`;
+    const selectedSet = new Set((Array.isArray(grant.chapterIds) ? grant.chapterIds : []).filter((id) => validChapterIds.has(id)));
+    const needsChapters = access === 'preview' || access === 'read';
+    const chapterList = chapters.length
+      ? chapters.map((chapter, index) => `<label class="plugin-access-chapter"><input type="checkbox" data-plugin-access-chapter="${esc(entry.id)}" value="${esc(chapter.id)}" ${selectedSet.has(chapter.id) ? 'checked' : ''}><span>${index + 1}. ${esc(chapter.title || '未命名章节')}</span></label>`).join('')
+      : '<p class="hint-text">当前书稿还没有可选章节，请先创建章节或选择「仅书籍/章节元数据」。</p>';
+    return `<fieldset class="plugin-access-row" data-plugin-access-item="${esc(entry.id)}"><legend>${esc(entry.name)} <small>${esc(entry.id)}${entry.status ? ` · ${esc(entry.status)}` : ''}</small></legend><label class="field-label">可访问范围<select name="audience" data-plugin-access-audience="${esc(entry.id)}"><option value="self" ${audience === 'self' ? 'selected' : ''}>仅我（书主）</option><option value="members" ${audience === 'members' ? 'selected' : ''}>本书协作成员</option></select></label><label class="field-label">访问级别<select name="access" data-plugin-access-level="${esc(entry.id)}"><option value="" ${!access ? 'selected' : ''}>拒绝访问</option><option value="metadata" ${access === 'metadata' ? 'selected' : ''}>仅书籍/章节元数据</option><option value="preview" ${access === 'preview' ? 'selected' : ''}>正文摘要预览（需选章节）</option><option value="read" ${access === 'read' ? 'selected' : ''}>读取完整正文（需选章节）</option></select></label><div class="plugin-access-chapters" data-plugin-access-chapters="${esc(entry.id)}" ${needsChapters ? '' : 'hidden'}><div class="plugin-access-chapters-head"><span data-plugin-access-count="${esc(entry.id)}">已选 ${selectedSet.size} / ${chapters.length} 章</span>${chapters.length ? `<span class="plugin-access-chapter-btns"><button type="button" class="link-btn" data-plugin-chapters-all="${esc(entry.id)}">全选</button><button type="button" class="link-btn" data-plugin-chapters-none="${esc(entry.id)}">清空</button></span>` : ''}</div><div class="plugin-access-chapter-list">${chapterList}</div><p class="hint-text">新增章节不会自动获得授权；每条授权最多选择 500 个章节。</p></div></fieldset>`;
   }).join('');
+  let revokeConfirmed = false;
+  const resetConfirm = () => {
+    revokeConfirmed = false;
+    const warn = els.modalBody.querySelector('[data-plugin-access-warn]');
+    if (warn) { warn.hidden = true; warn.textContent = ''; }
+    const submitBtn = els.modalActions.querySelector('[data-modal-submit]');
+    if (submitBtn) submitBtn.textContent = '保存授权';
+    setModalError('');
+  };
+  const updateCount = (pluginId) => {
+    const count = els.modalBody.querySelectorAll(`[data-plugin-access-chapter="${CSS.escape(pluginId)}"]:checked`).length;
+    const badge = els.modalBody.querySelector(`[data-plugin-access-count="${CSS.escape(pluginId)}"]`);
+    if (badge) badge.textContent = `已选 ${count} / ${chapters.length} 章`;
+  };
   openModal({
     title: `插件访问授权 · ${book.title || '未命名书籍'}`, wide: true, submitLabel: '保存授权',
-    body: `${choices || '<p class="empty-line">当前没有可授权的插件。请在插件清单中安装或启用，并在 plugin.json 声明 manuscriptAccess: true。</p>'}<p class="hint-text">空授权会撤销全部权限。v1 不包含朋友范围或导出授权；已登记但未勾选访问级别的插件视为拒绝。</p><div class="form-error" hidden></div>`,
+    body: `${choices || '<p class="empty-line">当前没有可授权的插件。请在插件清单中安装或启用，并在 plugin.json 声明 manuscriptAccess: true。</p>'}<p class="hint-text">默认拒绝访问。未修改的已有授权（含已停用插件）会保留；改为「拒绝访问」可撤销授权。</p><div class="admin-warning" data-plugin-access-warn hidden></div><div class="form-error" hidden></div>`,
     onSubmit: async () => {
+      setModalError('');
       const out = [];
-      for (const plugin of plugins) {
-        const access = els.modalBody.querySelector(`[data-plugin-access-level="${CSS.escape(plugin.id)}"]`)?.value;
-        if (!access) continue;
-        const audience = els.modalBody.querySelector(`[data-plugin-access-audience="${CSS.escape(plugin.id)}"]`)?.value;
-        out.push({ pluginId: plugin.id, audience: audience === 'members' ? 'members' : 'self', access, chapterIds: [] });
+      const revokedNames = [];
+      for (const entry of entries) {
+        const access = els.modalBody.querySelector(`[data-plugin-access-level="${CSS.escape(entry.id)}"]`)?.value || '';
+        if (!access) {
+          if (byId.has(entry.id)) revokedNames.push(entry.name);
+          continue;
+        }
+        const audience = els.modalBody.querySelector(`[data-plugin-access-audience="${CSS.escape(entry.id)}"]`)?.value === 'members' ? 'members' : 'self';
+        const needsChapters = access === 'preview' || access === 'read';
+        const chapterIds = needsChapters
+          ? [...els.modalBody.querySelectorAll(`[data-plugin-access-chapter="${CSS.escape(entry.id)}"]:checked`)].map((input) => input.value)
+          : [];
+        if (needsChapters && chapterIds.length === 0) {
+          setModalError(`请为「${entry.name}」至少勾选 1 个章节，或将访问级别改为「仅书籍/章节元数据」/「拒绝访问」。`);
+          return false;
+        }
+        if (chapterIds.length > 500) {
+          setModalError(`「${entry.name}」选择的章节数超过 500 章上限。`);
+          return false;
+        }
+        out.push({ pluginId: entry.id, audience, access, chapterIds });
       }
-      await api.put(`/api/books/${encodeURIComponent(bookId)}/plugin-access`, { grants: out });
+      if (revokedNames.length > 0 && !revokeConfirmed) {
+        revokeConfirmed = true;
+        const warn = els.modalBody.querySelector('[data-plugin-access-warn]');
+        if (warn) {
+          warn.textContent = `即将撤销「${revokedNames.join('、')}」的书稿访问授权（撤销后对后续读取立即生效，不会追回已送达的内容）。请再次点击「确认保存授权」继续。`;
+          warn.hidden = false;
+        }
+        const submitBtn = els.modalActions.querySelector('[data-modal-submit]');
+        if (submitBtn) submitBtn.textContent = '确认保存授权';
+        return false;
+      }
+      try {
+        await api.put(`/api/books/${encodeURIComponent(bookId)}/plugin-access`, { grants: out });
+      } catch (error) {
+        if (error?.status === 404) await refreshLibrary({ keepEditor: true });
+        throw error;
+      }
       notify('插件访问授权已保存。');
     }
   });
+  els.modalBody.onchange = (event) => {
+    const levelSelect = event.target.closest('[data-plugin-access-level]');
+    if (levelSelect) {
+      const pluginId = levelSelect.dataset.pluginAccessLevel;
+      const box = els.modalBody.querySelector(`[data-plugin-access-chapters="${CSS.escape(pluginId)}"]`);
+      if (box) box.hidden = !(levelSelect.value === 'preview' || levelSelect.value === 'read');
+      resetConfirm();
+      return;
+    }
+    const chapterInput = event.target.closest('[data-plugin-access-chapter]');
+    if (chapterInput) {
+      updateCount(chapterInput.dataset.pluginAccessChapter);
+      resetConfirm();
+      return;
+    }
+    if (event.target.closest('[data-plugin-access-audience]')) resetConfirm();
+  };
+  els.modalBody.onclick = (event) => {
+    const allBtn = event.target.closest('[data-plugin-chapters-all]');
+    const noneBtn = event.target.closest('[data-plugin-chapters-none]');
+    if (!allBtn && !noneBtn) return;
+    const pluginId = allBtn ? allBtn.dataset.pluginChaptersAll : noneBtn.dataset.pluginChaptersNone;
+    const checked = Boolean(allBtn);
+    const inputs = [...els.modalBody.querySelectorAll(`[data-plugin-access-chapter="${CSS.escape(pluginId)}"]`)];
+    inputs.forEach((input, idx) => { input.checked = checked && idx < 500; });
+    updateCount(pluginId);
+    resetConfirm();
+  };
 }
 function openChapterMenu(bookId, chapterId, trigger) {
   const book = state.books.find((item) => item.id === bookId); const chapter = book?.chapters?.find((item) => item.id === chapterId); if (!book || !chapter) return;
@@ -3468,7 +3558,7 @@ async function openAdminModal(tab = 'users') {
     const isSelf = user.id === state.user?.id;
     const canModify = multi && manages && !isSelf && user.role !== 'owner' && (user.role !== 'steward' || state.user?.role === 'owner');
     const roles = canModify ? ['member', 'admin', ...(state.user?.role === 'owner' ? ['steward'] : [])] : [user.role];
-    const actions = canModify ? `<span class="admin-row-actions"><button type="button" class="btn btn-outline btn-sm" data-user-toggle="${esc(user.id)}" data-user-disabled="${user.disabled ? '0' : '1'}">${user.disabled ? '启用' : '停用'}</button>${user.disabled ? `<button type="button" class="link-btn danger" data-user-delete="${esc(user.id)}">删除用户…</button>` : ''}</span>` : '';
+    const actions = canModify ? `<span class="admin-row-actions"><button type="button" class="btn btn-outline btn-sm" data-user-toggle="${esc(user.id)}" data-user-disabled="${user.disabled ? '0' : '1'}">${user.disabled ? '启用' : '停用'}</button>${user.disabled ? `<button type="button" class="btn btn-outline btn-sm" data-user-disposition="${esc(user.id)}">书稿处置…</button><button type="button" class="link-btn danger" data-user-delete="${esc(user.id)}">删除用户…</button>` : ''}</span>` : '';
     return `<div class="admin-row"><span class="user-avatar">${esc([...(user.displayName || user.username || '作')][0])}</span><div class="admin-row-main"><strong>${esc(user.displayName || user.username || '未命名')} ${isSelf ? '<small>（你）</small>' : ''}</strong><small>@${esc(user.username || '—')} · ${user.disabled ? '已停用' : '正常'} · 加入于 ${esc(fmtDateTime(user.createdAt))}</small></div><select data-user-role="${esc(user.id)}" aria-label="用户角色" ${canModify ? '' : 'disabled'}>${roles.map((role) => `<option value="${role}" ${user.role === role ? 'selected' : ''}>${esc(bookroomRoleLabel(role))}</option>`).join('')}</select>${actions}</div>`;
   }).join('') || '<p class="empty-line">还没有用户。</p>';
   const inviteRows = invites.map((invite) => `<div class="admin-row"><div class="admin-row-main"><strong><code class="invite-code">${esc(invite.code || invite.id)}</code></strong><small>角色：${invite.role === 'admin' ? '管理员' : '成员'} · 已用 ${invite.uses || 0}/${invite.maxUses || 1} · ${invite.revokedAt ? '已撤销' : invite.expiresAt ? `有效至 ${esc(fmtDateTime(invite.expiresAt))}` : '长期有效'}${invite.expired ? ' · 已过期' : ''}</small></div><button type="button" class="link-btn danger" data-invite-revoke="${esc(invite.id)}" ${invite.revokedAt ? 'disabled' : ''}>撤销</button></div>`).join('') || '<p class="empty-line">还没有邀请码。创建一个，发给信任的人。</p>';
@@ -3492,6 +3582,12 @@ async function openAdminModal(tab = 'users') {
   openModal({ title: '书房管理', wide: true, hideActions: true, body: `<div class="admin-shell">${tabs}<div class="admin-pane">${loadError ? `<p class="error-text">${esc(loadError)}</p>` : ''}${pane}</div></div>` });
   els.modalBody.onclick = async (event) => {
     const tabBtn = event.target.closest('[data-admin-tab]'); if (tabBtn) { openAdminModal(tabBtn.dataset.adminTab); return; }
+    const dispositionBtn = event.target.closest('[data-user-disposition]');
+    if (dispositionBtn) {
+      const user = users.find((entry) => entry.id === dispositionBtn.dataset.userDisposition);
+      if (user?.disabled) await openUserDispositionModal(user);
+      return;
+    }
     const deleteUserBtn = event.target.closest('[data-user-delete]');
     if (deleteUserBtn) {
       const user = users.find((entry) => entry.id === deleteUserBtn.dataset.userDelete);
@@ -3563,6 +3659,102 @@ async function openAdminModal(tab = 'users') {
     catch (error) { notify(getErrorMessage(error), { type: 'error' }); busy(button, false); }
   };
   els.modalBody.querySelectorAll('[data-user-toggle]').forEach((button) => button.addEventListener('click', async () => { busy(button, true); try { await api.patch(`/api/auth/users/${encodeURIComponent(button.dataset.userToggle)}`, { disabled: button.dataset.userDisabled === '1' }); notify(button.dataset.userDisabled === '1' ? '用户已停用。' : '用户已重新启用。'); await openAdminModal('users'); } catch (error) { notify(getErrorMessage(error), { type: 'error' }); busy(button, false); } }));
+}
+
+async function openUserDispositionModal(user) {
+  let data;
+  try {
+    data = await api.get(`/api/auth/users/${encodeURIComponent(user.id)}/book-disposition`);
+  } catch (error) {
+    notify(getErrorMessage(error), { type: 'error' });
+    return;
+  }
+  const books = Array.isArray(data?.books) ? data.books : [];
+  const recipients = Array.isArray(data?.recipients) ? data.recipients : [];
+  const displayName = user.displayName || user.username || user.id;
+  if (!books.length) {
+    openModal({
+      title: `书稿处置 · ${displayName}`,
+      submitLabel: '返回用户管理',
+      cancelLabel: '关闭',
+      body: `<p>停用账号 <strong>@${esc(user.username || user.id)}</strong> 名下已没有书稿（含回收站）。</p><p class="hint-text">如需清理该账号，可返回「用户与角色」执行删除。</p>`,
+      onSubmit: async () => { await openAdminModal('users'); return false; }
+    });
+    return;
+  }
+  const canTransfer = recipients.length > 0;
+  const bookRows = books.map((book) => `<label class="disposition-book-row"><input type="checkbox" data-disposition-book value="${esc(book.id)}" checked><span class="disposition-book-meta"><strong>${esc(book.title || '未命名书籍')}${book.trashedAt ? ' <span class="role-pill">回收站</span>' : ''}</strong><small>协作者 ${Number(book.collaboratorCount || 0)} 人 · 更新于 ${esc(fmtDateTime(book.updatedAt))}</small></span></label>`).join('');
+  const recipientOptions = recipients.map((r) => `<option value="${esc(r.id)}">${esc(r.displayName || r.username)} (@${esc(r.username)} · ${esc(bookroomRoleLabel(r.role))})</option>`).join('');
+  openModal({
+    title: `书稿处置 · ${displayName}`,
+    wide: true,
+    submitLabel: canTransfer ? '确认转让书主' : '返回用户管理',
+    cancelLabel: '返回',
+    body: `<form id="disposition-form" class="form-stack">
+      <p class="hint-text">原书主 <strong>@${esc(user.username || user.id)}</strong> 名下共有 <strong>${books.length}</strong> 本书稿（含回收站）。此操作仅转让所有权，不会暴露正文、不会删除章节或历史、不会移出回收站，且会清除原书主的插件授权。</p>
+      ${canTransfer ? `
+      <label class="field-label">接收新书主<select name="targetUserId" required>${recipientOptions}</select></label>
+      <label class="disposition-book-row"><input type="checkbox" name="transferAll" data-disposition-all><span>转让名下全部 ${books.length} 本书稿（含回收站）</span></label>
+      <div class="plugin-access-chapters-head"><span data-disposition-count>已选 ${books.length} / ${books.length} 本</span><span class="plugin-access-chapter-btns"><button type="button" class="link-btn" data-disposition-select-all>全选</button><button type="button" class="link-btn" data-disposition-select-none>清空</button></span></div>
+      <div class="disposition-book-list" data-disposition-list>${bookRows}</div>
+      <label class="field-label">转让原因（1–160 字，将记入书房操作日志）<input name="reason" type="text" required maxlength="160" placeholder="例如：停用账号交接" autocomplete="off"></label>
+      ` : '<div class="admin-warning">当前没有可接收书稿的活跃账号，无法执行转让。请先确保存在其他未停用成员。</div>'}
+      <div class="form-error" hidden></div>
+    </form>`,
+    onSubmit: async () => {
+      if (!canTransfer) { await openAdminModal('users'); return false; }
+      setModalError('');
+      const form = id('disposition-form');
+      const targetUserId = form?.querySelector('[name="targetUserId"]')?.value || '';
+      const transferAll = Boolean(form?.querySelector('[data-disposition-all]')?.checked);
+      const reason = String(form?.querySelector('[name="reason"]')?.value || '').replace(/[\r\n]+/g, ' ').trim();
+      const bookIds = [...els.modalBody.querySelectorAll('[data-disposition-book]:checked')].map((input) => input.value);
+      if (!targetUserId) { setModalError('请选择接收书稿的新书主。'); return false; }
+      if (!transferAll && !bookIds.length) { setModalError('请至少选择 1 本书稿，或勾选「转让名下全部书稿」。'); return false; }
+      if (!reason || reason.length > 160) { setModalError('请填写 1–160 字的转让原因。'); return false; }
+      const payload = transferAll ? { targetUserId, all: true, reason } : { targetUserId, bookIds, reason };
+      try {
+        const result = await api.post(`/api/auth/users/${encodeURIComponent(user.id)}/book-disposition`, payload);
+        const count = Array.isArray(result?.transferredIds) ? result.transferredIds.length : (transferAll ? books.length : bookIds.length);
+        const remaining = Number(result?.remainingCount || 0);
+        notify(`已原子转让 ${count} 本书稿${remaining > 0 ? `，名下还剩 ${remaining} 本。` : '，名下已无书稿。'}`);
+        if (remaining > 0) await openUserDispositionModal(user);
+        else await openAdminModal('users');
+        return false;
+      } catch (error) {
+        if (error?.status === 409) {
+          notify('书稿归属已变化，正在刷新列表…', { type: 'error' });
+          await openUserDispositionModal(user);
+          return false;
+        }
+        throw error;
+      }
+    }
+  });
+  const syncCount = () => {
+    const allChecked = Boolean(els.modalBody.querySelector('[data-disposition-all]')?.checked);
+    const inputs = [...els.modalBody.querySelectorAll('[data-disposition-book]')];
+    inputs.forEach((input) => { input.disabled = allChecked; });
+    const count = allChecked ? books.length : inputs.filter((input) => input.checked).length;
+    const badge = els.modalBody.querySelector('[data-disposition-count]');
+    if (badge) badge.textContent = allChecked ? `已选全部 ${books.length} 本` : `已选 ${count} / ${books.length} 本`;
+  };
+  els.modalBody.onchange = (event) => {
+    if (event.target.closest('[data-disposition-all]') || event.target.closest('[data-disposition-book]')) {
+      syncCount();
+      setModalError('');
+    }
+  };
+  els.modalBody.onclick = (event) => {
+    const allBtn = event.target.closest('[data-disposition-select-all]');
+    const noneBtn = event.target.closest('[data-disposition-select-none]');
+    if (!allBtn && !noneBtn) return;
+    const allToggle = els.modalBody.querySelector('[data-disposition-all]');
+    if (allToggle) allToggle.checked = false;
+    els.modalBody.querySelectorAll('[data-disposition-book]').forEach((input) => { input.checked = Boolean(allBtn); input.disabled = false; });
+    syncCount();
+    setModalError('');
+  };
 }
 /* ------------------------------ 命令面板、快捷键与全局交互 ------------------------------ */
 const MOBILE_VIEWPORT_QUERY = '(max-width: 900px)';

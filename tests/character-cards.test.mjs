@@ -30,4 +30,27 @@ test('人物设定册支持自定义模板、人物卡册、作品复制和正�
   const state = await call('GET', base + '/state?bookId=' + book.book.id);
   assert.equal(state.cardbook[0].title, '林雾');
   assert.equal(state.bookCards[0].values.clue, '一枚旧钥匙');
+
+  // 回归：内置模板不重复、新建卡保留 values、作品直建/改别名/删卡清理关联、GET /links 持久化可读
+  assert.equal(state.templates.filter(item => item.id === 'character-default').length, 1);
+  const loadedLinks = await call('GET', `${base}/links?bookId=${book.book.id}&chapterId=${chapter.chapter.id}`);
+  assert.equal(loadedLinks.links.length, 1);
+  assert.equal(loadedLinks.links[0].text, '林雾');
+
+  const sharedCard = await call('POST', base + '/cards', { title: '沈舟', aliases: ['舟哥'], values: { identity: '船长' } });
+  assert.equal(sharedCard.card.values.identity, '船长');
+
+  const directBookCard = await call('POST', `${base}/books/${book.book.id}/cards`, { title: '周明', aliases: ['老周'], values: { identity: '守塔人' } });
+  assert.equal(directBookCard.card.title, '周明');
+  const patchedBookCard = await call('PATCH', `${base}/books/${book.book.id}/cards/${directBookCard.card.id}`, { aliases: ['老周', '周叔'] });
+  assert.deepEqual(patchedBookCard.card.aliases, ['老周', '周叔']);
+
+  // 保存其他卡片后，已有关联不应丢失
+  const linksAfterSave = await call('GET', `${base}/links?bookId=${book.book.id}&chapterId=${chapter.chapter.id}`);
+  assert.equal(linksAfterSave.links.length, 1);
+
+  await call('POST', base + '/links', { bookId: book.book.id, cardId: directBookCard.card.id, chapterId: chapter.chapter.id, text: '周明' });
+  await call('DELETE', `${base}/books/${book.book.id}/cards/${directBookCard.card.id}`);
+  const linksAfterDelete = await call('GET', `${base}/links?bookId=${book.book.id}&chapterId=${chapter.chapter.id}`);
+  assert.equal(linksAfterDelete.links.some(item => item.cardId === directBookCard.card.id), false);
 });

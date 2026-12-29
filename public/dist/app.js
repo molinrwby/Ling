@@ -4867,35 +4867,124 @@ async function openBookPluginAccessModal(bookId) {
   try {
     data = await api.get(`/api/books/${encodeURIComponent(bookId)}/plugin-access`);
   } catch (error) {
+    if (error?.status === 404) await refreshLibrary({ keepEditor: true });
     notify(getErrorMessage(error), { type: "error" });
     return;
   }
   const grants = Array.isArray(data?.grants) ? data.grants : [];
-  const plugins = state.plugins.filter((plugin) => plugin.enabled && plugin.capabilities?.manuscripts === true);
   const byId = new Map(grants.map((grant) => [String(grant.pluginId), grant]));
-  const choices = plugins.map((plugin) => {
-    const grant = byId.get(plugin.id) || {};
+  const known = state.plugins.filter((plugin) => plugin.capabilities?.manuscripts === true);
+  const knownIds = new Set(known.map((plugin) => plugin.id));
+  const entries = [
+    ...known.map((plugin) => ({ id: plugin.id, name: plugin.name || plugin.id, status: plugin.enabled ? "" : "\u5DF2\u505C\u7528" })),
+    ...grants.filter((grant) => !knownIds.has(String(grant.pluginId))).map((grant) => ({ id: String(grant.pluginId), name: String(grant.pluginId), status: "\u672A\u52A0\u8F7D" }))
+  ];
+  const chapters = (book.chapters || []).filter((chapter) => !chapter.trashedAt);
+  const validChapterIds = new Set(chapters.map((chapter) => chapter.id));
+  const choices = entries.map((entry) => {
+    const grant = byId.get(entry.id) || {};
     const audience = grant.audience === "members" ? "members" : "self";
     const access = ["metadata", "preview", "read"].includes(grant.access) ? grant.access : "";
-    return `<fieldset class="plugin-access-row"><legend>${esc(plugin.name || plugin.id)} <small>${esc(plugin.id)}</small></legend><label class="field-label">\u53EF\u8BBF\u95EE\u8303\u56F4<select name="audience" data-plugin-access-audience="${esc(plugin.id)}"><option value="self" ${audience === "self" ? "selected" : ""}>\u4EC5\u6211</option><option value="members" ${audience === "members" ? "selected" : ""}>\u672C\u4E66\u6210\u5458</option></select></label><label class="field-label">\u8BBF\u95EE\u7EA7\u522B<select name="access" data-plugin-access-level="${esc(plugin.id)}"><option value="">\u62D2\u7EDD\u8BBF\u95EE</option><option value="metadata" ${access === "metadata" ? "selected" : ""}>\u4EC5\u4E66\u7C4D/\u7AE0\u8282\u5143\u6570\u636E</option><option value="preview" ${access === "preview" ? "selected" : ""}>\u6B63\u6587\u6458\u8981\u9884\u89C8</option><option value="read" ${access === "read" ? "selected" : ""}>\u8BFB\u53D6\u5B8C\u6574\u6B63\u6587</option></select></label><p class="hint-text">\u9ED8\u8BA4\u62D2\u7EDD\u3002\u6388\u6743\u4EC5\u5BF9\u58F0\u660E manuscriptAccess: true \u7684\u63D2\u4EF6\u751F\u6548\u3002</p></fieldset>`;
+    const selectedSet = new Set((Array.isArray(grant.chapterIds) ? grant.chapterIds : []).filter((id2) => validChapterIds.has(id2)));
+    const needsChapters = access === "preview" || access === "read";
+    const chapterList = chapters.length ? chapters.map((chapter, index) => `<label class="plugin-access-chapter"><input type="checkbox" data-plugin-access-chapter="${esc(entry.id)}" value="${esc(chapter.id)}" ${selectedSet.has(chapter.id) ? "checked" : ""}><span>${index + 1}. ${esc(chapter.title || "\u672A\u547D\u540D\u7AE0\u8282")}</span></label>`).join("") : '<p class="hint-text">\u5F53\u524D\u4E66\u7A3F\u8FD8\u6CA1\u6709\u53EF\u9009\u7AE0\u8282\uFF0C\u8BF7\u5148\u521B\u5EFA\u7AE0\u8282\u6216\u9009\u62E9\u300C\u4EC5\u4E66\u7C4D/\u7AE0\u8282\u5143\u6570\u636E\u300D\u3002</p>';
+    return `<fieldset class="plugin-access-row" data-plugin-access-item="${esc(entry.id)}"><legend>${esc(entry.name)} <small>${esc(entry.id)}${entry.status ? ` \xB7 ${esc(entry.status)}` : ""}</small></legend><label class="field-label">\u53EF\u8BBF\u95EE\u8303\u56F4<select name="audience" data-plugin-access-audience="${esc(entry.id)}"><option value="self" ${audience === "self" ? "selected" : ""}>\u4EC5\u6211\uFF08\u4E66\u4E3B\uFF09</option><option value="members" ${audience === "members" ? "selected" : ""}>\u672C\u4E66\u534F\u4F5C\u6210\u5458</option></select></label><label class="field-label">\u8BBF\u95EE\u7EA7\u522B<select name="access" data-plugin-access-level="${esc(entry.id)}"><option value="" ${!access ? "selected" : ""}>\u62D2\u7EDD\u8BBF\u95EE</option><option value="metadata" ${access === "metadata" ? "selected" : ""}>\u4EC5\u4E66\u7C4D/\u7AE0\u8282\u5143\u6570\u636E</option><option value="preview" ${access === "preview" ? "selected" : ""}>\u6B63\u6587\u6458\u8981\u9884\u89C8\uFF08\u9700\u9009\u7AE0\u8282\uFF09</option><option value="read" ${access === "read" ? "selected" : ""}>\u8BFB\u53D6\u5B8C\u6574\u6B63\u6587\uFF08\u9700\u9009\u7AE0\u8282\uFF09</option></select></label><div class="plugin-access-chapters" data-plugin-access-chapters="${esc(entry.id)}" ${needsChapters ? "" : "hidden"}><div class="plugin-access-chapters-head"><span data-plugin-access-count="${esc(entry.id)}">\u5DF2\u9009 ${selectedSet.size} / ${chapters.length} \u7AE0</span>${chapters.length ? `<span class="plugin-access-chapter-btns"><button type="button" class="link-btn" data-plugin-chapters-all="${esc(entry.id)}">\u5168\u9009</button><button type="button" class="link-btn" data-plugin-chapters-none="${esc(entry.id)}">\u6E05\u7A7A</button></span>` : ""}</div><div class="plugin-access-chapter-list">${chapterList}</div><p class="hint-text">\u65B0\u589E\u7AE0\u8282\u4E0D\u4F1A\u81EA\u52A8\u83B7\u5F97\u6388\u6743\uFF1B\u6BCF\u6761\u6388\u6743\u6700\u591A\u9009\u62E9 500 \u4E2A\u7AE0\u8282\u3002</p></div></fieldset>`;
   }).join("");
+  let revokeConfirmed = false;
+  const resetConfirm = () => {
+    revokeConfirmed = false;
+    const warn = els.modalBody.querySelector("[data-plugin-access-warn]");
+    if (warn) {
+      warn.hidden = true;
+      warn.textContent = "";
+    }
+    const submitBtn = els.modalActions.querySelector("[data-modal-submit]");
+    if (submitBtn) submitBtn.textContent = "\u4FDD\u5B58\u6388\u6743";
+    setModalError("");
+  };
+  const updateCount = (pluginId) => {
+    const count = els.modalBody.querySelectorAll(`[data-plugin-access-chapter="${CSS.escape(pluginId)}"]:checked`).length;
+    const badge = els.modalBody.querySelector(`[data-plugin-access-count="${CSS.escape(pluginId)}"]`);
+    if (badge) badge.textContent = `\u5DF2\u9009 ${count} / ${chapters.length} \u7AE0`;
+  };
   openModal({
     title: `\u63D2\u4EF6\u8BBF\u95EE\u6388\u6743 \xB7 ${book.title || "\u672A\u547D\u540D\u4E66\u7C4D"}`,
     wide: true,
     submitLabel: "\u4FDD\u5B58\u6388\u6743",
-    body: `${choices || '<p class="empty-line">\u5F53\u524D\u6CA1\u6709\u53EF\u6388\u6743\u7684\u63D2\u4EF6\u3002\u8BF7\u5728\u63D2\u4EF6\u6E05\u5355\u4E2D\u5B89\u88C5\u6216\u542F\u7528\uFF0C\u5E76\u5728 plugin.json \u58F0\u660E manuscriptAccess: true\u3002</p>'}<p class="hint-text">\u7A7A\u6388\u6743\u4F1A\u64A4\u9500\u5168\u90E8\u6743\u9650\u3002v1 \u4E0D\u5305\u542B\u670B\u53CB\u8303\u56F4\u6216\u5BFC\u51FA\u6388\u6743\uFF1B\u5DF2\u767B\u8BB0\u4F46\u672A\u52FE\u9009\u8BBF\u95EE\u7EA7\u522B\u7684\u63D2\u4EF6\u89C6\u4E3A\u62D2\u7EDD\u3002</p><div class="form-error" hidden></div>`,
+    body: `${choices || '<p class="empty-line">\u5F53\u524D\u6CA1\u6709\u53EF\u6388\u6743\u7684\u63D2\u4EF6\u3002\u8BF7\u5728\u63D2\u4EF6\u6E05\u5355\u4E2D\u5B89\u88C5\u6216\u542F\u7528\uFF0C\u5E76\u5728 plugin.json \u58F0\u660E manuscriptAccess: true\u3002</p>'}<p class="hint-text">\u9ED8\u8BA4\u62D2\u7EDD\u8BBF\u95EE\u3002\u672A\u4FEE\u6539\u7684\u5DF2\u6709\u6388\u6743\uFF08\u542B\u5DF2\u505C\u7528\u63D2\u4EF6\uFF09\u4F1A\u4FDD\u7559\uFF1B\u6539\u4E3A\u300C\u62D2\u7EDD\u8BBF\u95EE\u300D\u53EF\u64A4\u9500\u6388\u6743\u3002</p><div class="admin-warning" data-plugin-access-warn hidden></div><div class="form-error" hidden></div>`,
     onSubmit: async () => {
+      setModalError("");
       const out = [];
-      for (const plugin of plugins) {
-        const access = els.modalBody.querySelector(`[data-plugin-access-level="${CSS.escape(plugin.id)}"]`)?.value;
-        if (!access) continue;
-        const audience = els.modalBody.querySelector(`[data-plugin-access-audience="${CSS.escape(plugin.id)}"]`)?.value;
-        out.push({ pluginId: plugin.id, audience: audience === "members" ? "members" : "self", access, chapterIds: [] });
+      const revokedNames = [];
+      for (const entry of entries) {
+        const access = els.modalBody.querySelector(`[data-plugin-access-level="${CSS.escape(entry.id)}"]`)?.value || "";
+        if (!access) {
+          if (byId.has(entry.id)) revokedNames.push(entry.name);
+          continue;
+        }
+        const audience = els.modalBody.querySelector(`[data-plugin-access-audience="${CSS.escape(entry.id)}"]`)?.value === "members" ? "members" : "self";
+        const needsChapters = access === "preview" || access === "read";
+        const chapterIds = needsChapters ? [...els.modalBody.querySelectorAll(`[data-plugin-access-chapter="${CSS.escape(entry.id)}"]:checked`)].map((input) => input.value) : [];
+        if (needsChapters && chapterIds.length === 0) {
+          setModalError(`\u8BF7\u4E3A\u300C${entry.name}\u300D\u81F3\u5C11\u52FE\u9009 1 \u4E2A\u7AE0\u8282\uFF0C\u6216\u5C06\u8BBF\u95EE\u7EA7\u522B\u6539\u4E3A\u300C\u4EC5\u4E66\u7C4D/\u7AE0\u8282\u5143\u6570\u636E\u300D/\u300C\u62D2\u7EDD\u8BBF\u95EE\u300D\u3002`);
+          return false;
+        }
+        if (chapterIds.length > 500) {
+          setModalError(`\u300C${entry.name}\u300D\u9009\u62E9\u7684\u7AE0\u8282\u6570\u8D85\u8FC7 500 \u7AE0\u4E0A\u9650\u3002`);
+          return false;
+        }
+        out.push({ pluginId: entry.id, audience, access, chapterIds });
       }
-      await api.put(`/api/books/${encodeURIComponent(bookId)}/plugin-access`, { grants: out });
+      if (revokedNames.length > 0 && !revokeConfirmed) {
+        revokeConfirmed = true;
+        const warn = els.modalBody.querySelector("[data-plugin-access-warn]");
+        if (warn) {
+          warn.textContent = `\u5373\u5C06\u64A4\u9500\u300C${revokedNames.join("\u3001")}\u300D\u7684\u4E66\u7A3F\u8BBF\u95EE\u6388\u6743\uFF08\u64A4\u9500\u540E\u5BF9\u540E\u7EED\u8BFB\u53D6\u7ACB\u5373\u751F\u6548\uFF0C\u4E0D\u4F1A\u8FFD\u56DE\u5DF2\u9001\u8FBE\u7684\u5185\u5BB9\uFF09\u3002\u8BF7\u518D\u6B21\u70B9\u51FB\u300C\u786E\u8BA4\u4FDD\u5B58\u6388\u6743\u300D\u7EE7\u7EED\u3002`;
+          warn.hidden = false;
+        }
+        const submitBtn = els.modalActions.querySelector("[data-modal-submit]");
+        if (submitBtn) submitBtn.textContent = "\u786E\u8BA4\u4FDD\u5B58\u6388\u6743";
+        return false;
+      }
+      try {
+        await api.put(`/api/books/${encodeURIComponent(bookId)}/plugin-access`, { grants: out });
+      } catch (error) {
+        if (error?.status === 404) await refreshLibrary({ keepEditor: true });
+        throw error;
+      }
       notify("\u63D2\u4EF6\u8BBF\u95EE\u6388\u6743\u5DF2\u4FDD\u5B58\u3002");
     }
   });
+  els.modalBody.onchange = (event) => {
+    const levelSelect = event.target.closest("[data-plugin-access-level]");
+    if (levelSelect) {
+      const pluginId = levelSelect.dataset.pluginAccessLevel;
+      const box = els.modalBody.querySelector(`[data-plugin-access-chapters="${CSS.escape(pluginId)}"]`);
+      if (box) box.hidden = !(levelSelect.value === "preview" || levelSelect.value === "read");
+      resetConfirm();
+      return;
+    }
+    const chapterInput = event.target.closest("[data-plugin-access-chapter]");
+    if (chapterInput) {
+      updateCount(chapterInput.dataset.pluginAccessChapter);
+      resetConfirm();
+      return;
+    }
+    if (event.target.closest("[data-plugin-access-audience]")) resetConfirm();
+  };
+  els.modalBody.onclick = (event) => {
+    const allBtn = event.target.closest("[data-plugin-chapters-all]");
+    const noneBtn = event.target.closest("[data-plugin-chapters-none]");
+    if (!allBtn && !noneBtn) return;
+    const pluginId = allBtn ? allBtn.dataset.pluginChaptersAll : noneBtn.dataset.pluginChaptersNone;
+    const checked = Boolean(allBtn);
+    const inputs = [...els.modalBody.querySelectorAll(`[data-plugin-access-chapter="${CSS.escape(pluginId)}"]`)];
+    inputs.forEach((input, idx) => {
+      input.checked = checked && idx < 500;
+    });
+    updateCount(pluginId);
+    resetConfirm();
+  };
 }
 function openChapterMenu(bookId, chapterId, trigger) {
   const book = state.books.find((item) => item.id === bookId);
@@ -6207,7 +6296,7 @@ async function openAdminModal(tab = "users") {
     const isSelf = user.id === state.user?.id;
     const canModify = multi && manages && !isSelf && user.role !== "owner" && (user.role !== "steward" || state.user?.role === "owner");
     const roles = canModify ? ["member", "admin", ...state.user?.role === "owner" ? ["steward"] : []] : [user.role];
-    const actions = canModify ? `<span class="admin-row-actions"><button type="button" class="btn btn-outline btn-sm" data-user-toggle="${esc(user.id)}" data-user-disabled="${user.disabled ? "0" : "1"}">${user.disabled ? "\u542F\u7528" : "\u505C\u7528"}</button>${user.disabled ? `<button type="button" class="link-btn danger" data-user-delete="${esc(user.id)}">\u5220\u9664\u7528\u6237\u2026</button>` : ""}</span>` : "";
+    const actions = canModify ? `<span class="admin-row-actions"><button type="button" class="btn btn-outline btn-sm" data-user-toggle="${esc(user.id)}" data-user-disabled="${user.disabled ? "0" : "1"}">${user.disabled ? "\u542F\u7528" : "\u505C\u7528"}</button>${user.disabled ? `<button type="button" class="btn btn-outline btn-sm" data-user-disposition="${esc(user.id)}">\u4E66\u7A3F\u5904\u7F6E\u2026</button><button type="button" class="link-btn danger" data-user-delete="${esc(user.id)}">\u5220\u9664\u7528\u6237\u2026</button>` : ""}</span>` : "";
     return `<div class="admin-row"><span class="user-avatar">${esc([...user.displayName || user.username || "\u4F5C"][0])}</span><div class="admin-row-main"><strong>${esc(user.displayName || user.username || "\u672A\u547D\u540D")} ${isSelf ? "<small>\uFF08\u4F60\uFF09</small>" : ""}</strong><small>@${esc(user.username || "\u2014")} \xB7 ${user.disabled ? "\u5DF2\u505C\u7528" : "\u6B63\u5E38"} \xB7 \u52A0\u5165\u4E8E ${esc(fmtDateTime(user.createdAt))}</small></div><select data-user-role="${esc(user.id)}" aria-label="\u7528\u6237\u89D2\u8272" ${canModify ? "" : "disabled"}>${roles.map((role) => `<option value="${role}" ${user.role === role ? "selected" : ""}>${esc(bookroomRoleLabel(role))}</option>`).join("")}</select>${actions}</div>`;
   }).join("") || '<p class="empty-line">\u8FD8\u6CA1\u6709\u7528\u6237\u3002</p>';
   const inviteRows = invites.map((invite) => `<div class="admin-row"><div class="admin-row-main"><strong><code class="invite-code">${esc(invite.code || invite.id)}</code></strong><small>\u89D2\u8272\uFF1A${invite.role === "admin" ? "\u7BA1\u7406\u5458" : "\u6210\u5458"} \xB7 \u5DF2\u7528 ${invite.uses || 0}/${invite.maxUses || 1} \xB7 ${invite.revokedAt ? "\u5DF2\u64A4\u9500" : invite.expiresAt ? `\u6709\u6548\u81F3 ${esc(fmtDateTime(invite.expiresAt))}` : "\u957F\u671F\u6709\u6548"}${invite.expired ? " \xB7 \u5DF2\u8FC7\u671F" : ""}</small></div><button type="button" class="link-btn danger" data-invite-revoke="${esc(invite.id)}" ${invite.revokedAt ? "disabled" : ""}>\u64A4\u9500</button></div>`).join("") || '<p class="empty-line">\u8FD8\u6CA1\u6709\u9080\u8BF7\u7801\u3002\u521B\u5EFA\u4E00\u4E2A\uFF0C\u53D1\u7ED9\u4FE1\u4EFB\u7684\u4EBA\u3002</p>';
@@ -6233,6 +6322,12 @@ async function openAdminModal(tab = "users") {
     const tabBtn = event.target.closest("[data-admin-tab]");
     if (tabBtn) {
       openAdminModal(tabBtn.dataset.adminTab);
+      return;
+    }
+    const dispositionBtn = event.target.closest("[data-user-disposition]");
+    if (dispositionBtn) {
+      const user = users.find((entry) => entry.id === dispositionBtn.dataset.userDisposition);
+      if (user?.disabled) await openUserDispositionModal(user);
       return;
     }
     const deleteUserBtn = event.target.closest("[data-user-delete]");
@@ -6427,6 +6522,121 @@ async function openAdminModal(tab = "users") {
       busy(button, false);
     }
   }));
+}
+async function openUserDispositionModal(user) {
+  let data;
+  try {
+    data = await api.get(`/api/auth/users/${encodeURIComponent(user.id)}/book-disposition`);
+  } catch (error) {
+    notify(getErrorMessage(error), { type: "error" });
+    return;
+  }
+  const books = Array.isArray(data?.books) ? data.books : [];
+  const recipients = Array.isArray(data?.recipients) ? data.recipients : [];
+  const displayName = user.displayName || user.username || user.id;
+  if (!books.length) {
+    openModal({
+      title: `\u4E66\u7A3F\u5904\u7F6E \xB7 ${displayName}`,
+      submitLabel: "\u8FD4\u56DE\u7528\u6237\u7BA1\u7406",
+      cancelLabel: "\u5173\u95ED",
+      body: `<p>\u505C\u7528\u8D26\u53F7 <strong>@${esc(user.username || user.id)}</strong> \u540D\u4E0B\u5DF2\u6CA1\u6709\u4E66\u7A3F\uFF08\u542B\u56DE\u6536\u7AD9\uFF09\u3002</p><p class="hint-text">\u5982\u9700\u6E05\u7406\u8BE5\u8D26\u53F7\uFF0C\u53EF\u8FD4\u56DE\u300C\u7528\u6237\u4E0E\u89D2\u8272\u300D\u6267\u884C\u5220\u9664\u3002</p>`,
+      onSubmit: async () => {
+        await openAdminModal("users");
+        return false;
+      }
+    });
+    return;
+  }
+  const canTransfer = recipients.length > 0;
+  const bookRows = books.map((book) => `<label class="disposition-book-row"><input type="checkbox" data-disposition-book value="${esc(book.id)}" checked><span class="disposition-book-meta"><strong>${esc(book.title || "\u672A\u547D\u540D\u4E66\u7C4D")}${book.trashedAt ? ' <span class="role-pill">\u56DE\u6536\u7AD9</span>' : ""}</strong><small>\u534F\u4F5C\u8005 ${Number(book.collaboratorCount || 0)} \u4EBA \xB7 \u66F4\u65B0\u4E8E ${esc(fmtDateTime(book.updatedAt))}</small></span></label>`).join("");
+  const recipientOptions = recipients.map((r) => `<option value="${esc(r.id)}">${esc(r.displayName || r.username)} (@${esc(r.username)} \xB7 ${esc(bookroomRoleLabel(r.role))})</option>`).join("");
+  openModal({
+    title: `\u4E66\u7A3F\u5904\u7F6E \xB7 ${displayName}`,
+    wide: true,
+    submitLabel: canTransfer ? "\u786E\u8BA4\u8F6C\u8BA9\u4E66\u4E3B" : "\u8FD4\u56DE\u7528\u6237\u7BA1\u7406",
+    cancelLabel: "\u8FD4\u56DE",
+    body: `<form id="disposition-form" class="form-stack">
+      <p class="hint-text">\u539F\u4E66\u4E3B <strong>@${esc(user.username || user.id)}</strong> \u540D\u4E0B\u5171\u6709 <strong>${books.length}</strong> \u672C\u4E66\u7A3F\uFF08\u542B\u56DE\u6536\u7AD9\uFF09\u3002\u6B64\u64CD\u4F5C\u4EC5\u8F6C\u8BA9\u6240\u6709\u6743\uFF0C\u4E0D\u4F1A\u66B4\u9732\u6B63\u6587\u3001\u4E0D\u4F1A\u5220\u9664\u7AE0\u8282\u6216\u5386\u53F2\u3001\u4E0D\u4F1A\u79FB\u51FA\u56DE\u6536\u7AD9\uFF0C\u4E14\u4F1A\u6E05\u9664\u539F\u4E66\u4E3B\u7684\u63D2\u4EF6\u6388\u6743\u3002</p>
+      ${canTransfer ? `
+      <label class="field-label">\u63A5\u6536\u65B0\u4E66\u4E3B<select name="targetUserId" required>${recipientOptions}</select></label>
+      <label class="disposition-book-row"><input type="checkbox" name="transferAll" data-disposition-all><span>\u8F6C\u8BA9\u540D\u4E0B\u5168\u90E8 ${books.length} \u672C\u4E66\u7A3F\uFF08\u542B\u56DE\u6536\u7AD9\uFF09</span></label>
+      <div class="plugin-access-chapters-head"><span data-disposition-count>\u5DF2\u9009 ${books.length} / ${books.length} \u672C</span><span class="plugin-access-chapter-btns"><button type="button" class="link-btn" data-disposition-select-all>\u5168\u9009</button><button type="button" class="link-btn" data-disposition-select-none>\u6E05\u7A7A</button></span></div>
+      <div class="disposition-book-list" data-disposition-list>${bookRows}</div>
+      <label class="field-label">\u8F6C\u8BA9\u539F\u56E0\uFF081\u2013160 \u5B57\uFF0C\u5C06\u8BB0\u5165\u4E66\u623F\u64CD\u4F5C\u65E5\u5FD7\uFF09<input name="reason" type="text" required maxlength="160" placeholder="\u4F8B\u5982\uFF1A\u505C\u7528\u8D26\u53F7\u4EA4\u63A5" autocomplete="off"></label>
+      ` : '<div class="admin-warning">\u5F53\u524D\u6CA1\u6709\u53EF\u63A5\u6536\u4E66\u7A3F\u7684\u6D3B\u8DC3\u8D26\u53F7\uFF0C\u65E0\u6CD5\u6267\u884C\u8F6C\u8BA9\u3002\u8BF7\u5148\u786E\u4FDD\u5B58\u5728\u5176\u4ED6\u672A\u505C\u7528\u6210\u5458\u3002</div>'}
+      <div class="form-error" hidden></div>
+    </form>`,
+    onSubmit: async () => {
+      if (!canTransfer) {
+        await openAdminModal("users");
+        return false;
+      }
+      setModalError("");
+      const form = id("disposition-form");
+      const targetUserId = form?.querySelector('[name="targetUserId"]')?.value || "";
+      const transferAll = Boolean(form?.querySelector("[data-disposition-all]")?.checked);
+      const reason = String(form?.querySelector('[name="reason"]')?.value || "").replace(/[\r\n]+/g, " ").trim();
+      const bookIds = [...els.modalBody.querySelectorAll("[data-disposition-book]:checked")].map((input) => input.value);
+      if (!targetUserId) {
+        setModalError("\u8BF7\u9009\u62E9\u63A5\u6536\u4E66\u7A3F\u7684\u65B0\u4E66\u4E3B\u3002");
+        return false;
+      }
+      if (!transferAll && !bookIds.length) {
+        setModalError("\u8BF7\u81F3\u5C11\u9009\u62E9 1 \u672C\u4E66\u7A3F\uFF0C\u6216\u52FE\u9009\u300C\u8F6C\u8BA9\u540D\u4E0B\u5168\u90E8\u4E66\u7A3F\u300D\u3002");
+        return false;
+      }
+      if (!reason || reason.length > 160) {
+        setModalError("\u8BF7\u586B\u5199 1\u2013160 \u5B57\u7684\u8F6C\u8BA9\u539F\u56E0\u3002");
+        return false;
+      }
+      const payload = transferAll ? { targetUserId, all: true, reason } : { targetUserId, bookIds, reason };
+      try {
+        const result = await api.post(`/api/auth/users/${encodeURIComponent(user.id)}/book-disposition`, payload);
+        const count = Array.isArray(result?.transferredIds) ? result.transferredIds.length : transferAll ? books.length : bookIds.length;
+        const remaining = Number(result?.remainingCount || 0);
+        notify(`\u5DF2\u539F\u5B50\u8F6C\u8BA9 ${count} \u672C\u4E66\u7A3F${remaining > 0 ? `\uFF0C\u540D\u4E0B\u8FD8\u5269 ${remaining} \u672C\u3002` : "\uFF0C\u540D\u4E0B\u5DF2\u65E0\u4E66\u7A3F\u3002"}`);
+        if (remaining > 0) await openUserDispositionModal(user);
+        else await openAdminModal("users");
+        return false;
+      } catch (error) {
+        if (error?.status === 409) {
+          notify("\u4E66\u7A3F\u5F52\u5C5E\u5DF2\u53D8\u5316\uFF0C\u6B63\u5728\u5237\u65B0\u5217\u8868\u2026", { type: "error" });
+          await openUserDispositionModal(user);
+          return false;
+        }
+        throw error;
+      }
+    }
+  });
+  const syncCount = () => {
+    const allChecked = Boolean(els.modalBody.querySelector("[data-disposition-all]")?.checked);
+    const inputs = [...els.modalBody.querySelectorAll("[data-disposition-book]")];
+    inputs.forEach((input) => {
+      input.disabled = allChecked;
+    });
+    const count = allChecked ? books.length : inputs.filter((input) => input.checked).length;
+    const badge = els.modalBody.querySelector("[data-disposition-count]");
+    if (badge) badge.textContent = allChecked ? `\u5DF2\u9009\u5168\u90E8 ${books.length} \u672C` : `\u5DF2\u9009 ${count} / ${books.length} \u672C`;
+  };
+  els.modalBody.onchange = (event) => {
+    if (event.target.closest("[data-disposition-all]") || event.target.closest("[data-disposition-book]")) {
+      syncCount();
+      setModalError("");
+    }
+  };
+  els.modalBody.onclick = (event) => {
+    const allBtn = event.target.closest("[data-disposition-select-all]");
+    const noneBtn = event.target.closest("[data-disposition-select-none]");
+    if (!allBtn && !noneBtn) return;
+    const allToggle = els.modalBody.querySelector("[data-disposition-all]");
+    if (allToggle) allToggle.checked = false;
+    els.modalBody.querySelectorAll("[data-disposition-book]").forEach((input) => {
+      input.checked = Boolean(allBtn);
+      input.disabled = false;
+    });
+    syncCount();
+    setModalError("");
+  };
 }
 var MOBILE_VIEWPORT_QUERY = "(max-width: 900px)";
 var viewportSyncFrame = 0;

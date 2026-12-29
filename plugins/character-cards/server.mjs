@@ -20,11 +20,37 @@ const builtin = {
 
 function readState(storage) {
   const state = storage.get('characterState', {});
-  return state && typeof state === 'object' && !Array.isArray(state)
-    ? { templates: [builtin, ...(Array.isArray(state.templates) ? state.templates : [])].slice(0, 40), cards: Array.isArray(state.cards) ? state.cards : [], books: state.books && typeof state.books === 'object' ? state.books : {} }
-    : { templates: [builtin], cards: [], books: {} };
+  if (!state || typeof state !== 'object' || Array.isArray(state)) {
+    return { templates: [builtin], cards: [], books: {}, links: {} };
+  }
+  const customTemplates = Array.isArray(state.templates)
+    ? state.templates.filter(item => item && item.id && item.id !== builtin.id)
+    : [];
+  return {
+    templates: [builtin, ...customTemplates].slice(0, 40),
+    cards: Array.isArray(state.cards) ? state.cards : [],
+    books: state.books && typeof state.books === 'object' && !Array.isArray(state.books) ? state.books : {},
+    links: state.links && typeof state.links === 'object' && !Array.isArray(state.links) ? state.links : {}
+  };
 }
-function save(storage, state) { storage.set('characterState', state); }
+function save(storage, state) {
+  const customTemplates = Array.isArray(state.templates)
+    ? state.templates.filter(item => item && item.id && item.id !== builtin.id)
+    : [];
+  storage.set('characterState', {
+    templates: customTemplates.slice(0, 39),
+    cards: Array.isArray(state.cards) ? state.cards : [],
+    books: state.books && typeof state.books === 'object' ? state.books : {},
+    links: state.links && typeof state.links === 'object' ? state.links : {}
+  });
+}
+function sanitizeValues(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  return Object.fromEntries(Object.entries(raw).slice(0, MAX_FIELDS).map(([key, value]) => [key, text(String(value ?? ''), MAX_TEXT)]));
+}
+function sanitizeList(raw, maxLen, maxItems) {
+  return Array.isArray(raw) ? raw.map(item => text(item, maxLen)).filter(Boolean).slice(0, maxItems) : [];
+}
 function normalizeFields(fields) {
   if (!Array.isArray(fields) || !fields.length || fields.length > MAX_FIELDS) return null;
   const result = [];
@@ -65,7 +91,8 @@ export function activate(ctx) {
     const title = text(body?.title, 120);
     if (!title) return fail(res, 400, 'VALIDATION_ERROR', '请填写人物名称。');
     if (data.cards.length >= MAX_CARDS) return fail(res, 409, 'LIMIT_REACHED', '人物卡册已达到 500 张上限。');
-    const card = { id: randomUUID(), title, aliases: Array.isArray(body.aliases) ? body.aliases.map(item => text(item, 80)).filter(Boolean).slice(0, 20) : [], templateId: template.id, values: {}, tags: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    const now = new Date().toISOString();
+    const card = { id: randomUUID(), title, aliases: sanitizeList(body?.aliases, 80, 20), templateId: template.id, values: sanitizeValues(body?.values), tags: sanitizeList(body?.tags, 40, 20), createdAt: now, updatedAt: now };
     data.cards.unshift(card); write(data); res.statusCode = 201; return { card: cardView(card) };
   });
   ctx.route('GET', '/cards', () => ({ cards: state().cards.map(cardView) }));
@@ -73,15 +100,27 @@ export function activate(ctx) {
     const data = state(); const card = data.cards.find(item => item.id === params.id);
     if (!card) return fail(res, 404, 'NOT_FOUND', '人物卡不存在。');
     if (body?.title !== undefined) card.title = text(body.title, 120) || card.title;
-    if (Array.isArray(body?.aliases)) card.aliases = body.aliases.map(item => text(item, 80)).filter(Boolean).slice(0, 20);
-    if (body?.values && typeof body.values === 'object') card.values = Object.fromEntries(Object.entries(body.values).slice(0, MAX_FIELDS).map(([key, value]) => [key, text(String(value), MAX_TEXT)]));
-    if (Array.isArray(body?.tags)) card.tags = body.tags.map(item => text(item, 40)).filter(Boolean).slice(0, 20);
+    if (Array.isArray(body?.aliases)) card.aliases = sanitizeList(body.aliases, 80, 20);
+    if (body?.values && typeof body.values === 'object') card.values = sanitizeValues(body.values);
+    if (Array.isArray(body?.tags)) card.tags = sanitizeList(body.tags, 40, 20);
     card.updatedAt = new Date().toISOString(); write(data); return { card: cardView(card) };
   });
   ctx.route('DELETE', '/cards/:id', ({ params, res }) => {
     const data = state(); const next = data.cards.filter(item => item.id !== params.id);
     if (next.length === data.cards.length) return fail(res, 404, 'NOT_FOUND', '人物卡不存在。');
     data.cards = next; write(data); return { ok: true };
+  });
+  ctx.route('POST', '/books/:bookId/cards', ({ params, body, res }) => {
+    if (!validId(params.bookId)) return fail(res, 400, 'VALIDATION_ERROR', '书籍 ID 无效。');
+    const data = state(); const list = bookCards(data, params.bookId);
+    const title = text(body?.title, 120);
+    if (!title) return fail(res, 400, 'VALIDATION_ERROR', '请填写人物名称。');
+    if (list.length >= MAX_CARDS) return fail(res, 409, 'LIMIT_REACHED', '当前作品人物卡已达到 500 张上限。');
+    const template = data.templates.find(item => item.id === body?.templateId) || builtin;
+    const now = new Date().toISOString();
+    const card = { id: randomUUID(), title, aliases: sanitizeList(body?.aliases, 80, 20), templateId: template.id, values: sanitizeValues(body?.values), tags: sanitizeList(body?.tags, 40, 20), createdAt: now, updatedAt: now };
+    data.books[params.bookId] = [card, ...list];
+    write(data); res.statusCode = 201; return { card: cardView(card) };
   });
   ctx.route('POST', '/books/:bookId/cards/:cardId', ({ params, res }) => {
     if (!validId(params.bookId)) return fail(res, 400, 'VALIDATION_ERROR', '书籍 ID 无效。');
@@ -96,22 +135,38 @@ export function activate(ctx) {
     const data = state(); const card = bookCards(data, params.bookId).find(item => item.id === params.cardId);
     if (!card) return fail(res, 404, 'NOT_FOUND', '作品人物卡不存在。');
     if (body?.title !== undefined) card.title = text(body.title, 120) || card.title;
-    if (body?.values && typeof body.values === 'object') card.values = Object.fromEntries(Object.entries(body.values).slice(0, MAX_FIELDS).map(([key, value]) => [key, text(String(value), MAX_TEXT)]));
+    if (Array.isArray(body?.aliases)) card.aliases = sanitizeList(body.aliases, 80, 20);
+    if (body?.values && typeof body.values === 'object') card.values = sanitizeValues(body.values);
+    if (Array.isArray(body?.tags)) card.tags = sanitizeList(body.tags, 40, 20);
     card.updatedAt = new Date().toISOString(); write(data); return { card: cardView(card) };
+  });
+  ctx.route('DELETE', '/books/:bookId/cards/:cardId', ({ params, res }) => {
+    if (!validId(params.bookId)) return fail(res, 400, 'VALIDATION_ERROR', '书籍 ID 无效。');
+    const data = state(); const list = bookCards(data, params.bookId);
+    const next = list.filter(item => item.id !== params.cardId);
+    if (next.length === list.length) return fail(res, 404, 'NOT_FOUND', '作品人物卡不存在。');
+    data.books[params.bookId] = next;
+    const linkKey = `${params.bookId}:links`;
+    if (Array.isArray(data.links[linkKey])) {
+      data.links[linkKey] = data.links[linkKey].filter(item => item.cardId !== params.cardId);
+    }
+    write(data); return { ok: true };
   });
   ctx.route('POST', '/links', ({ body, res }) => {
     const bookId = validId(body?.bookId) ? body.bookId : null; const cardId = validId(body?.cardId) ? body.cardId : null;
     const textValue = text(body?.text, 120); const chapterId = validId(body?.chapterId) ? body.chapterId : null;
     if (!bookId || !cardId || !textValue || !chapterId) return fail(res, 400, 'VALIDATION_ERROR', '人物关联信息不完整。');
     const data = state(); const cards = bookCards(data, bookId); if (!cards.some(card => card.id === cardId)) return fail(res, 404, 'NOT_FOUND', '作品人物卡不存在。');
-    const key = `${bookId}:links`; const links = Array.isArray(data.links?.[key]) ? data.links[key] : [];
+    const key = `${bookId}:links`; const links = Array.isArray(data.links[key]) ? data.links[key] : [];
+    const existing = links.find(item => item.cardId === cardId && item.chapterId === chapterId && item.text === textValue);
+    if (existing) return { link: existing };
     const link = { id: randomUUID(), cardId, chapterId, text: textValue, createdAt: new Date().toISOString() };
-    data.links = { ...(data.links || {}), [key]: [link, ...links].slice(0, 5000) }; write(data); return { link };
+    data.links[key] = [link, ...links].slice(0, 5000); write(data); return { link };
   });
   ctx.route('GET', '/links', ({ query }) => {
     const bookId = validId(query?.bookId) ? query.bookId : '';
     const chapterId = validId(query?.chapterId) ? query.chapterId : '';
-    const links = readState(ctx.storage).links?.[`${bookId}:links`];
+    const links = readState(ctx.storage).links[`${bookId}:links`];
     return { links: Array.isArray(links) ? links.filter(item => !chapterId || item.chapterId === chapterId) : [] };
   });
 }
