@@ -111,7 +111,7 @@ cd android
 
 ![已卸载插件的源码归档与数据保留](docs/screenshots/plugin-uninstall-archive.png)
 
-内置 12 个插件位于 `plugins/`，包括 3 个可替换的编辑器插件与 9 个写作/阅读/协作扩展插件（当前应用版本 `0.3.3`，详见 [official-release-notes.json](src/official-release-notes.json) 与 [docs/handoff/HANDOFF.md](docs/handoff/HANDOFF.md)）：
+内置 12 个插件位于 `plugins/`，包括 3 个可替换的编辑器插件与 9 个写作/阅读/协作扩展插件（当前应用版本 `0.3.4`，详见 [official-release-notes.json](src/official-release-notes.json) 与 [docs/handoff/HANDOFF.md](docs/handoff/HANDOFF.md)）：
 
 每个新插件清单应显式声明宿主契约：`"apiVersion": 2`、`"compat": { "minAppVersion": "0.2.0", "formatVersion": 2 }`。当前翎支持插件 API v1/v2、插件书稿格式 v2；旧插件未声明 `apiVersion` 时按 v1 兼容，未声明 `compat` 时按 `minAppVersion: "0.0.0"` 与当前格式 v2 处理。宿主版本不足、API 或格式版本不受支持、声明格式非法时，插件保留启用偏好但不会激活，服务端接口与客户端入口都不会加载；插件管理会显示「不兼容」和具体原因，启停开关不能绕过校验。含不支持版本的磁盘书库也会在打开入口处被拒绝，避免以旧代码误写新数据。
 

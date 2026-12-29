@@ -933,7 +933,7 @@ var ClientPluginHost = class {
 };
 
 // src/release-version.json
-var version = "0.3.3";
+var version = "0.3.4";
 
 // public/src/extension-catalog.mjs
 var collator = new Intl.Collator("zh-CN", { numeric: true });
@@ -1130,6 +1130,400 @@ function createReleaseNotesController({ api: api2, getAccountId, doc = globalThi
   return { check: () => open(false), openHistory: () => open(true), reset };
 }
 
+// public/src/admin-ui.mjs
+function createAdminUi({
+  api: api2,
+  state: state2,
+  els: els2,
+  id: id2,
+  $: $2,
+  esc: esc2,
+  busy: busy2,
+  notify: notify2,
+  getErrorMessage: getErrorMessage2,
+  fmtDateTime: fmtDateTime2,
+  bookroomRoleLabel: bookroomRoleLabel2,
+  isAdmin: isAdmin2,
+  canManageBookroom: canManageBookroom2,
+  openModal: openModal2,
+  closeModal: closeModal2,
+  confirmDialog: confirmDialog2,
+  setModalError: setModalError2,
+  formToObject: formToObject2,
+  hardReloadLibrary: hardReloadLibrary2
+}) {
+  async function openUserDispositionModal(user) {
+    let data;
+    try {
+      data = await api2.get(`/api/auth/users/${encodeURIComponent(user.id)}/book-disposition`);
+    } catch (error) {
+      notify2(getErrorMessage2(error), { type: "error" });
+      return;
+    }
+    const books = Array.isArray(data?.books) ? data.books : [];
+    const recipients = Array.isArray(data?.recipients) ? data.recipients : [];
+    const displayName = user.displayName || user.username || user.id;
+    if (!books.length) {
+      openModal2({
+        title: `\u4E66\u7A3F\u5904\u7F6E \xB7 ${displayName}`,
+        submitLabel: "\u8FD4\u56DE\u7528\u6237\u7BA1\u7406",
+        cancelLabel: "\u5173\u95ED",
+        body: `<p>\u505C\u7528\u8D26\u53F7 <strong>@${esc2(user.username || user.id)}</strong> \u540D\u4E0B\u5DF2\u6CA1\u6709\u4E66\u7A3F\uFF08\u542B\u56DE\u6536\u7AD9\uFF09\u3002</p><p class="hint-text">\u5982\u9700\u6E05\u7406\u8BE5\u8D26\u53F7\uFF0C\u53EF\u8FD4\u56DE\u300C\u7528\u6237\u4E0E\u89D2\u8272\u300D\u6267\u884C\u5220\u9664\u3002</p>`,
+        onSubmit: async () => {
+          await openAdminModal2("users");
+          return false;
+        }
+      });
+      return;
+    }
+    const canTransfer = recipients.length > 0;
+    const bookRows = books.map((book) => `<label class="disposition-book-row"><input type="checkbox" data-disposition-book value="${esc2(book.id)}" checked><span class="disposition-book-meta"><strong>${esc2(book.title || "\u672A\u547D\u540D\u4E66\u7C4D")}${book.trashedAt ? ' <span class="role-pill">\u56DE\u6536\u7AD9</span>' : ""}</strong><small>\u534F\u4F5C\u8005 ${Number(book.collaboratorCount || 0)} \u4EBA \xB7 \u66F4\u65B0\u4E8E ${esc2(fmtDateTime2(book.updatedAt))}</small></span></label>`).join("");
+    const recipientOptions = recipients.map((r) => `<option value="${esc2(r.id)}">${esc2(r.displayName || r.username)} (@${esc2(r.username)} \xB7 ${esc2(bookroomRoleLabel2(r.role))})</option>`).join("");
+    openModal2({
+      title: `\u4E66\u7A3F\u5904\u7F6E \xB7 ${displayName}`,
+      wide: true,
+      submitLabel: canTransfer ? "\u786E\u8BA4\u8F6C\u8BA9\u4E66\u4E3B" : "\u8FD4\u56DE\u7528\u6237\u7BA1\u7406",
+      cancelLabel: "\u8FD4\u56DE",
+      body: `<form id="disposition-form" class="form-stack">
+        <p class="hint-text">\u539F\u4E66\u4E3B <strong>@${esc2(user.username || user.id)}</strong> \u540D\u4E0B\u5171\u6709 <strong>${books.length}</strong> \u672C\u4E66\u7A3F\uFF08\u542B\u56DE\u6536\u7AD9\uFF09\u3002\u6B64\u64CD\u4F5C\u4EC5\u8F6C\u8BA9\u6240\u6709\u6743\uFF0C\u4E0D\u4F1A\u66B4\u9732\u6B63\u6587\u3001\u4E0D\u4F1A\u5220\u9664\u7AE0\u8282\u6216\u5386\u53F2\u3001\u4E0D\u4F1A\u79FB\u51FA\u56DE\u6536\u7AD9\uFF0C\u4E14\u4F1A\u6E05\u9664\u539F\u4E66\u4E3B\u7684\u63D2\u4EF6\u6388\u6743\u3002</p>
+        ${canTransfer ? `
+        <label class="field-label">\u63A5\u6536\u65B0\u4E66\u4E3B<select name="targetUserId" required>${recipientOptions}</select></label>
+        <label class="disposition-book-row"><input type="checkbox" name="transferAll" data-disposition-all><span>\u8F6C\u8BA9\u540D\u4E0B\u5168\u90E8 ${books.length} \u672C\u4E66\u7A3F\uFF08\u542B\u56DE\u6536\u7AD9\uFF09</span></label>
+        <div class="plugin-access-chapters-head"><span data-disposition-count>\u5DF2\u9009 ${books.length} / ${books.length} \u672C</span><span class="plugin-access-chapter-btns"><button type="button" class="link-btn" data-disposition-select-all>\u5168\u9009</button><button type="button" class="link-btn" data-disposition-select-none>\u6E05\u7A7A</button></span></div>
+        <div class="disposition-book-list" data-disposition-list>${bookRows}</div>
+        <label class="field-label">\u8F6C\u8BA9\u539F\u56E0\uFF081\u2013160 \u5B57\uFF0C\u5C06\u8BB0\u5165\u4E66\u623F\u64CD\u4F5C\u65E5\u5FD7\uFF09<input name="reason" type="text" required maxlength="160" placeholder="\u4F8B\u5982\uFF1A\u505C\u7528\u8D26\u53F7\u4EA4\u63A5" autocomplete="off"></label>
+        ` : '<div class="admin-warning">\u5F53\u524D\u6CA1\u6709\u53EF\u63A5\u6536\u4E66\u7A3F\u7684\u6D3B\u8DC3\u8D26\u53F7\uFF0C\u65E0\u6CD5\u6267\u884C\u8F6C\u8BA9\u3002\u8BF7\u5148\u786E\u4FDD\u5B58\u5728\u5176\u4ED6\u672A\u505C\u7528\u6210\u5458\u3002</div>'}
+        <div class="form-error" hidden></div>
+      </form>`,
+      onSubmit: async () => {
+        if (!canTransfer) {
+          await openAdminModal2("users");
+          return false;
+        }
+        setModalError2("");
+        const form = id2("disposition-form");
+        const targetUserId = form?.querySelector('[name="targetUserId"]')?.value || "";
+        const transferAll = Boolean(form?.querySelector("[data-disposition-all]")?.checked);
+        const reason = String(form?.querySelector('[name="reason"]')?.value || "").replace(/[\r\n]+/g, " ").trim();
+        const bookIds = [...els2.modalBody.querySelectorAll("[data-disposition-book]:checked")].map((input) => input.value);
+        if (!targetUserId) {
+          setModalError2("\u8BF7\u9009\u62E9\u63A5\u6536\u4E66\u7A3F\u7684\u65B0\u4E66\u4E3B\u3002");
+          return false;
+        }
+        if (!transferAll && !bookIds.length) {
+          setModalError2("\u8BF7\u81F3\u5C11\u9009\u62E9 1 \u672C\u4E66\u7A3F\uFF0C\u6216\u52FE\u9009\u300C\u8F6C\u8BA9\u540D\u4E0B\u5168\u90E8\u4E66\u7A3F\u300D\u3002");
+          return false;
+        }
+        if (!reason || reason.length > 160) {
+          setModalError2("\u8BF7\u586B\u5199 1\u2013160 \u5B57\u7684\u8F6C\u8BA9\u539F\u56E0\u3002");
+          return false;
+        }
+        const payload = transferAll ? { targetUserId, all: true, reason } : { targetUserId, bookIds, reason };
+        try {
+          const result = await api2.post(`/api/auth/users/${encodeURIComponent(user.id)}/book-disposition`, payload);
+          const count = Array.isArray(result?.transferredIds) ? result.transferredIds.length : transferAll ? books.length : bookIds.length;
+          const remaining = Number(result?.remainingCount || 0);
+          notify2(`\u5DF2\u539F\u5B50\u8F6C\u8BA9 ${count} \u672C\u4E66\u7A3F${remaining > 0 ? `\uFF0C\u540D\u4E0B\u8FD8\u5269 ${remaining} \u672C\u3002` : "\uFF0C\u540D\u4E0B\u5DF2\u65E0\u4E66\u7A3F\u3002"}`);
+          if (remaining > 0) await openUserDispositionModal(user);
+          else await openAdminModal2("users");
+          return false;
+        } catch (error) {
+          if (error?.status === 409) {
+            notify2("\u4E66\u7A3F\u5F52\u5C5E\u5DF2\u53D8\u5316\uFF0C\u6B63\u5728\u5237\u65B0\u5217\u8868\u2026", { type: "error" });
+            await openUserDispositionModal(user);
+            return false;
+          }
+          throw error;
+        }
+      }
+    });
+    const syncCount = () => {
+      const allChecked = Boolean(els2.modalBody.querySelector("[data-disposition-all]")?.checked);
+      const inputs = [...els2.modalBody.querySelectorAll("[data-disposition-book]")];
+      inputs.forEach((input) => {
+        input.disabled = allChecked;
+      });
+      const count = allChecked ? books.length : inputs.filter((input) => input.checked).length;
+      const badge = els2.modalBody.querySelector("[data-disposition-count]");
+      if (badge) badge.textContent = allChecked ? `\u5DF2\u9009\u5168\u90E8 ${books.length} \u672C` : `\u5DF2\u9009 ${count} / ${books.length} \u672C`;
+    };
+    els2.modalBody.onchange = (event) => {
+      if (event.target.closest("[data-disposition-all]") || event.target.closest("[data-disposition-book]")) {
+        syncCount();
+        setModalError2("");
+      }
+    };
+    els2.modalBody.onclick = (event) => {
+      const allBtn = event.target.closest("[data-disposition-select-all]");
+      const noneBtn = event.target.closest("[data-disposition-select-none]");
+      if (!allBtn && !noneBtn) return;
+      const allToggle = els2.modalBody.querySelector("[data-disposition-all]");
+      if (allToggle) allToggle.checked = false;
+      els2.modalBody.querySelectorAll("[data-disposition-book]").forEach((input) => {
+        input.checked = Boolean(allBtn);
+        input.disabled = false;
+      });
+      syncCount();
+      setModalError2("");
+    };
+  }
+  async function openAdminModal2(tab = "users") {
+    if (!isAdmin2()) {
+      notify2("\u53EA\u6709\u4E66\u623F\u7BA1\u7406\u5458\u53EF\u4EE5\u6253\u5F00\u7BA1\u7406\u9762\u677F\u3002", { type: "error" });
+      return;
+    }
+    const active = ["users", "invites", "backups", "library"].includes(tab) ? tab : "users";
+    const multi = state2.authMode === "multi";
+    const manages = canManageBookroom2();
+    let users = [], invites = [], backups = [], registrations = [], resets = [], loadError = "";
+    try {
+      const [u, b] = await Promise.all([api2.get("/api/auth/users"), api2.get("/api/backups")]);
+      users = u.users || [];
+      backups = b.backups || [];
+      state2.extra.backupInfo = { autoIntervalMs: b.autoIntervalMs ?? (b.autoIntervalHours ? b.autoIntervalHours * 36e5 : 0), autoIntervalHours: b.autoIntervalHours, keepAuto: b.keepAuto, lastError: b.lastError || "", lastAutoAt: b.lastAutoAt || null, nextAutoAt: b.nextAutoAt || null };
+      if (multi && active === "invites") {
+        const [i, r] = await Promise.all([api2.get("/api/auth/invites"), api2.get("/api/auth/registration-requests")]);
+        invites = i.invites || [];
+        registrations = r.requests || [];
+      }
+      if (multi && active === "users") resets = (await api2.get("/api/auth/password-resets")).requests || [];
+    } catch (error) {
+      loadError = getErrorMessage2(error);
+    }
+    const userRows = users.map((user) => {
+      const isSelf = user.id === state2.user?.id;
+      const canModify = multi && manages && !isSelf && user.role !== "owner" && (user.role !== "steward" || state2.user?.role === "owner");
+      const roles = canModify ? ["member", "admin", ...state2.user?.role === "owner" ? ["steward"] : []] : [user.role];
+      const actions = canModify ? `<span class="admin-row-actions"><button type="button" class="btn btn-outline btn-sm" data-user-toggle="${esc2(user.id)}" data-user-disabled="${user.disabled ? "0" : "1"}">${user.disabled ? "\u542F\u7528" : "\u505C\u7528"}</button>${user.disabled ? `<button type="button" class="btn btn-outline btn-sm" data-user-disposition="${esc2(user.id)}">\u4E66\u7A3F\u5904\u7F6E\u2026</button><button type="button" class="link-btn danger" data-user-delete="${esc2(user.id)}">\u5220\u9664\u7528\u6237\u2026</button>` : ""}</span>` : "";
+      return `<div class="admin-row"><span class="user-avatar">${esc2([...user.displayName || user.username || "\u4F5C"][0])}</span><div class="admin-row-main"><strong>${esc2(user.displayName || user.username || "\u672A\u547D\u540D")} ${isSelf ? "<small>\uFF08\u4F60\uFF09</small>" : ""}</strong><small>@${esc2(user.username || "\u2014")} \xB7 ${user.disabled ? "\u5DF2\u505C\u7528" : "\u6B63\u5E38"} \xB7 \u52A0\u5165\u4E8E ${esc2(fmtDateTime2(user.createdAt))}</small></div><select data-user-role="${esc2(user.id)}" aria-label="\u7528\u6237\u89D2\u8272" ${canModify ? "" : "disabled"}>${roles.map((role) => `<option value="${role}" ${user.role === role ? "selected" : ""}>${esc2(bookroomRoleLabel2(role))}</option>`).join("")}</select>${actions}</div>`;
+    }).join("") || '<p class="empty-line">\u8FD8\u6CA1\u6709\u7528\u6237\u3002</p>';
+    const inviteRows = invites.map((invite) => `<div class="admin-row"><div class="admin-row-main"><strong><code class="invite-code">${esc2(invite.code || invite.id)}</code></strong><small>\u89D2\u8272\uFF1A${invite.role === "admin" ? "\u7BA1\u7406\u5458" : "\u6210\u5458"} \xB7 \u5DF2\u7528 ${invite.uses || 0}/${invite.maxUses || 1} \xB7 ${invite.revokedAt ? "\u5DF2\u64A4\u9500" : invite.expiresAt ? `\u6709\u6548\u81F3 ${esc2(fmtDateTime2(invite.expiresAt))}` : "\u957F\u671F\u6709\u6548"}${invite.expired ? " \xB7 \u5DF2\u8FC7\u671F" : ""}</small></div><button type="button" class="link-btn danger" data-invite-revoke="${esc2(invite.id)}" ${invite.revokedAt ? "disabled" : ""}>\u64A4\u9500</button></div>`).join("") || '<p class="empty-line">\u8FD8\u6CA1\u6709\u9080\u8BF7\u7801\u3002\u521B\u5EFA\u4E00\u4E2A\uFF0C\u53D1\u7ED9\u4FE1\u4EFB\u7684\u4EBA\u3002</p>';
+    const backupRows = backups.map((backup) => `<div class="admin-row"><div class="admin-row-main"><strong>${esc2(backup.filename || backup.id)}</strong><small>${esc2(backup.kind === "auto" ? "\u81EA\u52A8\u5907\u4EFD" : backup.kind === "pre-restore" ? "\u6062\u590D\u524D\u5FEB\u7167" : "\u624B\u52A8\u5907\u4EFD")} \xB7 ${esc2(fmtDateTime2(backup.createdAt))} \xB7 ${(Number(backup.size ?? backup.sizeBytes ?? 0) / 1024).toFixed(1)} KB${backup.reason ? ` \xB7 ${esc2(backup.reason)}` : ""}</small></div><span class="admin-row-actions"><a class="btn btn-outline btn-sm" href="/api/backups/${encodeURIComponent(backup.id)}/download" download>\u4E0B\u8F7D</a>${state2.user?.role === "owner" ? `<button type="button" class="btn btn-outline btn-sm" data-backup-verify="${esc2(backup.id)}">\u68C0\u67E5\u5907\u4EFD</button><button type="button" class="btn btn-outline btn-sm" data-backup-restore="${esc2(backup.id)}">\u6062\u590D</button>` : ""}<button type="button" class="link-btn danger" data-backup-delete="${esc2(backup.id)}">\u5220\u9664</button></span></div>`).join("") || '<p class="empty-line">\u8FD8\u6CA1\u6709\u5907\u4EFD\u3002\u70B9\u51FB\u300C\u7ACB\u5373\u5907\u4EFD\u300D\u4FDD\u5B58\u4E00\u4EFD\u5B8C\u6574\u5FEB\u7167\u3002</p>';
+    const tabs = `<div class="pref-tabs admin-tabs">${[["users", "\u7528\u6237\u4E0E\u89D2\u8272"], ["invites", "\u9080\u8BF7\u4E0E\u6CE8\u518C"], ["backups", "\u5907\u4EFD\u4E0E\u6062\u590D"], ["library", "\u6574\u5E93\u5BFC\u5165\u5BFC\u51FA"]].map(([key, label]) => `<button type="button" role="tab" class="pref-tab ${active === key ? "is-active" : ""}" data-admin-tab="${key}">${label}</button>`).join("")}</div>`;
+    let pane = "";
+    if (active === "users") pane = `<div class="pref-section"><h3>\u4E66\u623F\u6210\u5458</h3><p class="hint-text">${multi ? "\u53EA\u6709\u4E3B\u4EBA\u53EF\u4EE5\u4EFB\u514D\u4E66\u623F\u4E3B\u7406\u3002\u4E66\u623F\u89D2\u8272\u4E0D\u6539\u53D8\u4EFB\u4F55\u4E66\u7A3F\u7684\u6240\u6709\u6743\u6216\u534F\u4F5C\u6743\u9650\u3002" : "\u5F53\u524D\u4E3A\u672C\u5730\u517C\u5BB9\u6A21\u5F0F\uFF1A\u53EA\u6709\u4F60\u4E00\u4E2A\u672C\u5730\u4F5C\u8005\u3002"}</p><div class="admin-list">${userRows}</div></div>${multi ? `<div class="pref-section"><h3>\u5BC6\u7801\u91CD\u7F6E\u7533\u8BF7</h3><p class="hint-text">\u8BF7\u901A\u8FC7\u539F\u6709\u53EF\u4FE1\u8054\u7CFB\u65B9\u5F0F\u6838\u5BF9\u7533\u8BF7\u4EBA\u672C\u4EBA\uFF0C\u518D\u5411\u672C\u4EBA\u7D22\u53D6\u6838\u5BF9\u7801\u3002\u6279\u51C6\u540E\u7531\u7533\u8BF7\u4EBA\u81EA\u5DF1\u8BBE\u7F6E\u65B0\u5BC6\u7801\u3002</p><div class="admin-list">${resets.map((r) => `<div class="admin-row"><div class="admin-row-main"><strong>${esc2(r.displayName || r.username)}</strong><small>@${esc2(r.username)} \xB7 ${r.status === "approved" ? "\u5DF2\u6279\u51C6" : "\u5F85\u5BA1\u6279"} \xB7 ${esc2(fmtDateTime2(r.createdAt))}</small></div>${r.status === "pending" ? `<button class="btn btn-outline btn-sm" type="button" data-reset-approve="${esc2(r.id)}">\u6838\u5BF9\u5E76\u6279\u51C6</button>` : ""}<button class="link-btn danger" type="button" data-reset-reject="${esc2(r.id)}">\u62D2\u7EDD</button></div>`).join("") || '<p class="empty-line">\u6682\u65E0\u5BC6\u7801\u91CD\u7F6E\u7533\u8BF7\u3002</p>'}</div></div>` : ""}`;
+    else if (active === "invites") {
+      const open = state2.bootstrap?.registrationOpen !== false;
+      const newInvite = state2.extra.newInvite;
+      pane = `<div class="pref-section"><h3>\u6CE8\u518C\u5F00\u5173</h3><div class="admin-toggle-row"><div><strong>${open ? "\u5141\u8BB8\u51ED\u9080\u8BF7\u7801\u6CE8\u518C" : "\u5DF2\u6682\u505C\u65B0\u6CE8\u518C"}</strong><p class="hint-text">\u5373\u4F7F\u5173\u95ED\uFF0C\u5DF2\u767B\u5F55\u7528\u6237\u4E0E\u5DF2\u6709\u9080\u8BF7\u4ECD\u53EF\u4F7F\u7528\uFF1B\u5173\u95ED\u540E\u65B0\u8D26\u53F7\u6CE8\u518C\u4F1A\u88AB\u62D2\u7EDD\u3002</p></div><button type="button" class="btn ${open ? "btn-outline" : "btn-primary"} btn-sm" data-admin-registration="${open ? "close" : "open"}">${open ? "\u6682\u505C\u65B0\u6CE8\u518C" : "\u91CD\u65B0\u5F00\u653E\u6CE8\u518C"}</button></div></div>
+        <div class="pref-section"><h3>\u521B\u5EFA\u9080\u8BF7\u7801</h3><form id="invite-create-form" class="invite-form"><label class="field-label">\u89D2\u8272<select name="role"><option value="member">\u6210\u5458\uFF08\u53EF\u88AB\u6388\u4E88\u4E66\u7A3F\u6743\u9650\uFF09</option><option value="admin">\u7BA1\u7406\u5458\uFF08\u53EF\u7BA1\u7406\u4E66\u623F\uFF09</option></select></label><label class="field-label">\u6700\u591A\u4F7F\u7528\u6B21\u6570<input name="maxUses" type="number" min="1" max="100" value="1"></label><label class="field-label">\u6709\u6548\u5C0F\u65F6\u6570<input name="expiresInHours" type="number" min="0.1" step="0.1" value="72"></label><button type="submit" class="btn btn-primary btn-sm">\u751F\u6210\u9080\u8BF7\u7801</button></form>${newInvite ? `<div class="invite-result"><strong>\u65B0\u9080\u8BF7\u7801\u5DF2\u751F\u6210</strong><code class="invite-code">${esc2(newInvite.code)}</code><span class="hint-text">\u53EA\u5728\u8FD9\u91CC\u5B8C\u6574\u663E\u793A\u4E00\u6B21\uFF0C\u8BF7\u590D\u5236\u5E76\u53D1\u9001\u7ED9\u5BF9\u65B9\uFF1B\u5BF9\u65B9\u5728\u767B\u5F55\u9875\u300C\u7528\u9080\u8BF7\u7801\u6CE8\u518C\u300D\u8F93\u5165\u3002</span><button type="button" class="btn btn-outline btn-sm" data-invite-copy="${esc2(newInvite.code)}">\u590D\u5236\u9080\u8BF7\u7801</button></div>` : ""}</div>
+        ${multi ? `<div class="pref-section"><h3>\u65E0\u9080\u8BF7\u7801\u6CE8\u518C\u7533\u8BF7</h3><p class="hint-text">\u5F00\u542F\u540E\uFF0C\u6CA1\u6709\u9080\u8BF7\u7801\u7684\u4EBA\u53EF\u63D0\u4EA4\u7533\u8BF7\uFF0C\u6279\u51C6\u524D\u4E0D\u80FD\u767B\u5F55\u3002\u6279\u51C6\u540E\u83B7\u5F97\u666E\u901A\u6210\u5458\u8D26\u53F7\u3002</p>${manages ? `<button class="btn btn-outline btn-sm" type="button" data-reg-settings>${state2.bootstrap?.registrationApplicationsOpen ? "\u5173\u95ED\u65E0\u9080\u8BF7\u7801\u7533\u8BF7" : "\u5F00\u542F\u65E0\u9080\u8BF7\u7801\u7533\u8BF7"}</button>` : ""}<div class="admin-list">${registrations.filter((r) => r.status === "pending").map((r) => `<div class="admin-row"><div class="admin-row-main"><strong>${esc2(r.displayName || r.username)}</strong><small>@${esc2(r.username)} \xB7 ${esc2(fmtDateTime2(r.createdAt))}</small></div><button class="btn btn-outline btn-sm" type="button" data-reg-id="${esc2(r.id)}" data-reg-decision="approve">\u6279\u51C6</button><button class="link-btn danger" type="button" data-reg-id="${esc2(r.id)}" data-reg-decision="reject">\u62D2\u7EDD</button></div>`).join("") || '<p class="empty-line">\u6682\u65E0\u5F85\u5BA1\u6279\u7684\u6CE8\u518C\u7533\u8BF7\u3002</p>'}</div></div>` : ""}
+        <div class="pref-section"><h3>\u5DF2\u6709\u9080\u8BF7</h3><div class="admin-list invite-scroll" tabindex="0" aria-label="\u5DF2\u6709\u9080\u8BF7">${inviteRows}</div></div>`;
+    } else if (active === "backups") {
+      const info = state2.extra.backupInfo || {};
+      const autoPolicy = !info.autoIntervalMs ? "\u81EA\u52A8\u5B9A\u65F6\u5907\u4EFD\u5DF2\u5173\u95ED\u3002" : info.autoIntervalHours ? `\u81EA\u52A8\u5907\u4EFD\u95F4\u9694\uFF1A\u6BCF ${info.autoIntervalHours} \u5C0F\u65F6\uFF0C\u4FDD\u7559\u6700\u8FD1 ${info.keepAuto ?? "\u82E5\u5E72"} \u4EFD\u81EA\u52A8\u5907\u4EFD\u3002` : `\u81EA\u52A8\u5907\u4EFD\u95F4\u9694\uFF1A\u6BCF ${Math.round(info.autoIntervalMs / 1e3)} \u79D2\uFF0C\u4FDD\u7559\u6700\u8FD1 ${info.keepAuto ?? "\u82E5\u5E72"} \u4EFD\u81EA\u52A8\u5907\u4EFD\u3002`;
+      const autoState = info.autoIntervalMs ? `<p class="hint-text">\u81EA\u52A8\u5907\u4EFD\u72B6\u6001\uFF1A${info.lastAutoAt ? `\u4E0A\u6B21\u6210\u529F ${esc2(fmtDateTime2(info.lastAutoAt))}` : "\u5C1A\u65E0\u81EA\u52A8\u5907\u4EFD\u8BB0\u5F55"}${info.nextAutoAt ? ` \xB7 \u4E0B\u6B21\u68C0\u67E5 ${esc2(fmtDateTime2(info.nextAutoAt))}` : ""}\u3002\u53EA\u5728\u4E66\u7A3F\u5185\u5BB9\u6709\u53D8\u5316\u65F6\u65B0\u589E\u5907\u4EFD\uFF0C\u5185\u5BB9\u672A\u53D8\u4F1A\u8DF3\u8FC7\u3002</p>` : "";
+      pane = `<div class="pref-section"><div class="admin-head-row"><div><h3>\u5B8C\u6574\u5907\u4EFD</h3><p class="hint-text">\u6BCF\u4EFD\u5907\u4EFD\u5305\u542B\u4E66\u7A3F\u3001\u5386\u53F2\u3001\u8D26\u53F7\uFF08\u5BC6\u7801\u54C8\u5E0C\uFF09\u3001\u534F\u4F5C\u72B6\u6001\u3001\u63D2\u4EF6\u6570\u636E\u4E0E\u8BBE\u7F6E\u3002${autoPolicy}</p>${autoState}</div><button type="button" class="btn btn-primary btn-sm" data-backup-now>\u7ACB\u5373\u5907\u4EFD</button></div>${info.lastError ? `<p class="error-text">\u4E0A\u6B21\u81EA\u52A8\u5907\u4EFD\u5931\u8D25\uFF1A${esc2(info.lastError)}</p>` : ""}<div class="admin-warning">\u6062\u590D\u5907\u4EFD\u4F1A\u66FF\u6362\u5F53\u524D\u5168\u90E8\u6570\u636E\uFF0C\u6240\u6709\u5728\u7EBF\u6210\u5458\u4F1A\u91CD\u65B0\u8F7D\u5165\u4E66\u7A3F\uFF1B\u6062\u590D\u524D\u7CFB\u7EDF\u4F1A\u81EA\u52A8\u518D\u4FDD\u5B58\u4E00\u4EFD\u5F53\u524D\u5FEB\u7167\u3002\u5EFA\u8BAE\u5148\u4E0B\u8F7D\u4E00\u4EFD\u5907\u4EFD\u5230\u5B89\u5168\u7684\u4F4D\u7F6E\u3002</div></div><div class="pref-section"><h3>\u5907\u4EFD\u8BB0\u5F55</h3><div class="admin-list">${backupRows}</div></div>`;
+    } else pane = `<div class="pref-section"><h3>\u5BFC\u51FA\u6574\u5E93</h3><p class="hint-text">\u5BFC\u51FA\u4E3A\u4E00\u672C\u53EF\u8FC1\u79FB\u7684 JSON \u6587\u4EF6\uFF0C\u5305\u542B\u4E66\u7A3F\u3001\u7AE0\u8282\u3001\u5386\u53F2\u5FEB\u7167\u3001\u5927\u7EB2\u4E0E\u6807\u7B7E\uFF08\u4E0D\u5305\u542B\u8D26\u53F7\u5BC6\u7801\u4E0E\u63D2\u4EF6\u6570\u636E\uFF09\u3002\u9002\u5408\u8FC1\u79FB\u5230\u53E6\u4E00\u53F0\u670D\u52A1\u5668\u6216\u505A\u79BB\u7EBF\u7559\u6863\u3002</p><a class="btn btn-outline btn-sm" href="/api/library/export" download>\u4E0B\u8F7D\u6574\u5E93 JSON</a></div><div class="pref-section"><h3>\u5BFC\u5165\u6574\u5E93</h3><p class="hint-text">\u5BFC\u5165\u4F1A\u628A\u6587\u4EF6\u91CC\u7684\u4E66\u7A3F\u52A0\u5165\u5F53\u524D\u4E66\u623F\uFF0C\u5E76\u4E3A\u540C\u540D\u4E66\u7C4D\u81EA\u52A8\u52A0\u300C\uFF08\u5BFC\u5165\uFF09\u300D\u540E\u7F00\uFF0C\u4E0D\u4F1A\u8986\u76D6\u5DF2\u6709\u4E66\u7A3F\u3002\u8BF7\u53EA\u5BFC\u5165\u4F60\u81EA\u5DF1\u4FE1\u4EFB\u7684 JSON\u3002</p><button type="button" class="btn btn-primary btn-sm" data-library-import>\u9009\u62E9 JSON \u6587\u4EF6\u5E76\u5BFC\u5165</button></div>`;
+    openModal2({ title: "\u4E66\u623F\u7BA1\u7406", wide: true, hideActions: true, body: `<div class="admin-shell">${tabs}<div class="admin-pane">${loadError ? `<p class="error-text">${esc2(loadError)}</p>` : ""}${pane}</div></div>` });
+    els2.modalBody.onclick = async (event) => {
+      const tabBtn = event.target.closest("[data-admin-tab]");
+      if (tabBtn) {
+        openAdminModal2(tabBtn.dataset.adminTab);
+        return;
+      }
+      const dispositionBtn = event.target.closest("[data-user-disposition]");
+      if (dispositionBtn) {
+        const user = users.find((entry) => entry.id === dispositionBtn.dataset.userDisposition);
+        if (user?.disabled) await openUserDispositionModal(user);
+        return;
+      }
+      const deleteUserBtn = event.target.closest("[data-user-delete]");
+      if (deleteUserBtn) {
+        const user = users.find((entry) => entry.id === deleteUserBtn.dataset.userDelete);
+        if (!user?.disabled) return;
+        confirmDialog2({
+          title: "\u6C38\u4E45\u5220\u9664\u7528\u6237",
+          confirmLabel: "\u5220\u9664\u7528\u6237",
+          message: `\u786E\u5B9A\u5220\u9664 @${user.username} \u5417\uFF1F\u8D26\u53F7\u548C\u767B\u5F55\u8BB0\u5F55\u5C06\u88AB\u5220\u9664\uFF0C\u6B64\u64CD\u4F5C\u65E0\u6CD5\u64A4\u9500\u3002\u4E66\u7A3F\u4E0E\u534F\u4F5C\u5386\u53F2\u4F1A\u4FDD\u7559\uFF1B\u5982\u679C\u8BE5\u7528\u6237\u4ECD\u62E5\u6709\u4E66\u7A3F\uFF0C\u9700\u5148\u8F6C\u8BA9\u4E66\u4E3B\u3002`,
+          onConfirm: async () => {
+            await api2.delete(`/api/auth/users/${encodeURIComponent(user.id)}`);
+            notify2("\u7528\u6237\u5DF2\u5220\u9664\u3002");
+            await openAdminModal2("users");
+          }
+        });
+        return;
+      }
+      const regSetting = event.target.closest("[data-reg-settings]");
+      if (regSetting) {
+        busy2(regSetting, true);
+        try {
+          const { registrationApplicationsOpen } = await api2.put("/api/auth/registration-requests/settings", { open: !state2.bootstrap?.registrationApplicationsOpen });
+          state2.bootstrap = { ...state2.bootstrap, registrationApplicationsOpen };
+          await openAdminModal2("invites");
+        } catch (error) {
+          notify2(getErrorMessage2(error), { type: "error" });
+        } finally {
+          busy2(regSetting, false);
+        }
+        return;
+      }
+      const regDecision = event.target.closest("[data-reg-decision]");
+      if (regDecision) {
+        busy2(regDecision, true);
+        try {
+          await api2.patch(`/api/auth/registration-requests/${encodeURIComponent(regDecision.dataset.regId)}`, { decision: regDecision.dataset.regDecision });
+          await openAdminModal2("invites");
+        } catch (error) {
+          notify2(getErrorMessage2(error), { type: "error" });
+        } finally {
+          busy2(regDecision, false);
+        }
+        return;
+      }
+      const resetApprove = event.target.closest("[data-reset-approve]");
+      const resetReject = event.target.closest("[data-reset-reject]");
+      if (resetApprove || resetReject) {
+        const approving = Boolean(resetApprove);
+        const resetId = resetApprove?.dataset.resetApprove || resetReject.dataset.resetReject;
+        openModal2({ title: approving ? "\u6838\u5BF9\u5BC6\u7801\u91CD\u7F6E\u7533\u8BF7" : "\u62D2\u7EDD\u5BC6\u7801\u91CD\u7F6E\u7533\u8BF7", submitLabel: approving ? "\u6279\u51C6\u91CD\u7F6E" : "\u62D2\u7EDD\u7533\u8BF7", body: `${approving ? `<form id="reset-approval-form" class="form-stack"><small>\u7533\u8BF7\u7F16\u53F7\uFF1A${esc2(resetId)}</small><label class="field-label">\u7533\u8BF7\u4EBA\u63D0\u4F9B\u7684\u6838\u5BF9\u7801<input name="verificationCode" required maxlength="16" autocomplete="off" spellcheck="false"></label><label><input name="identityVerified" required type="checkbox"> \u6211\u5DF2\u901A\u8FC7\u539F\u6709\u53EF\u4FE1\u8054\u7CFB\u65B9\u5F0F\u786E\u8BA4\u662F\u8D26\u53F7\u672C\u4EBA</label></form>` : "<p>\u62D2\u7EDD\u540E\uFF0C\u6B64\u7533\u8BF7\u4E0D\u80FD\u7528\u6765\u8BBE\u7F6E\u65B0\u5BC6\u7801\u3002</p>"}<div class="form-error" hidden></div>`, onSubmit: async () => {
+          const form = id2("reset-approval-form");
+          if (approving && !form?.reportValidity()) return false;
+          const values = approving ? new FormData(form) : null;
+          await api2.patch(`/api/auth/password-resets/${encodeURIComponent(resetId)}`, approving ? { decision: "approve", verificationCode: values.get("verificationCode"), identityVerified: values.has("identityVerified") } : { decision: "reject" });
+          await openAdminModal2("users");
+          return false;
+        } });
+        return;
+      }
+      const regBtn = event.target.closest("[data-admin-registration]");
+      if (regBtn) {
+        try {
+          const next = regBtn.dataset.adminRegistration === "open";
+          const result = await api2.put("/api/auth/registration", { open: next });
+          state2.bootstrap = { ...state2.bootstrap || {}, registrationOpen: result.registrationOpen ?? result.open ?? next };
+          notify2(next ? "\u5DF2\u5F00\u653E\u9080\u8BF7\u7801\u6CE8\u518C\u3002" : "\u5DF2\u6682\u505C\u65B0\u6CE8\u518C\u3002");
+          openAdminModal2("invites");
+        } catch (error) {
+          notify2(getErrorMessage2(error), { type: "error" });
+        }
+        return;
+      }
+      const revokeBtn = event.target.closest("[data-invite-revoke]");
+      if (revokeBtn) {
+        try {
+          await api2.delete(`/api/auth/invites/${encodeURIComponent(revokeBtn.dataset.inviteRevoke)}`);
+          notify2("\u9080\u8BF7\u7801\u5DF2\u64A4\u9500\u3002");
+          openAdminModal2("invites");
+        } catch (error) {
+          notify2(getErrorMessage2(error), { type: "error" });
+        }
+        return;
+      }
+      const copyBtn = event.target.closest("[data-invite-copy]");
+      if (copyBtn) {
+        try {
+          await navigator.clipboard.writeText(copyBtn.dataset.inviteCopy);
+          notify2("\u9080\u8BF7\u7801\u5DF2\u590D\u5236\u3002");
+        } catch {
+          notify2("\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u9009\u4E2D\u9080\u8BF7\u7801\u590D\u5236\u3002", { type: "error" });
+        }
+        return;
+      }
+      const backupNow = event.target.closest("[data-backup-now]");
+      if (backupNow) {
+        busy2(backupNow, true);
+        try {
+          const result = await api2.post("/api/backups", { reason: "manual" });
+          state2.extra.newInvite = null;
+          notify2(`\u5DF2\u521B\u5EFA\u5907\u4EFD${result.backup?.filename ? `\uFF1A${result.backup.filename}` : ""}\u3002`);
+          await openAdminModal2("backups");
+        } catch (error) {
+          notify2(getErrorMessage2(error), { type: "error" });
+          busy2(backupNow, false);
+        }
+        return;
+      }
+      const backupVerify = event.target.closest("[data-backup-verify]");
+      if (backupVerify) {
+        busy2(backupVerify, true);
+        try {
+          const result = await api2.post(`/api/backups/${encodeURIComponent(backupVerify.dataset.backupVerify)}/verify`, {});
+          notify2(`\u5907\u4EFD\u68C0\u67E5\u901A\u8FC7\uFF1A${result.fileCount} \u4E2A\u6587\u4EF6\uFF0C\u672A\u6267\u884C\u6062\u590D\u3002`, { type: "success" });
+        } catch (error) {
+          notify2(`\u5907\u4EFD\u68C0\u67E5\u672A\u901A\u8FC7\uFF1A${getErrorMessage2(error)}`, { type: "error" });
+        } finally {
+          busy2(backupVerify, false);
+        }
+        return;
+      }
+      const backupDelete = event.target.closest("[data-backup-delete]");
+      if (backupDelete) {
+        confirmDialog2({ title: "\u5220\u9664\u5907\u4EFD", message: "\u5220\u9664\u540E\u8FD9\u4EFD\u5907\u4EFD\u65E0\u6CD5\u6062\u590D\uFF1B\u73B0\u6709\u4E66\u7A3F\u4E0D\u4F1A\u53D7\u5F71\u54CD\u3002", confirmLabel: "\u5220\u9664\u5907\u4EFD", onConfirm: async () => {
+          await api2.delete(`/api/backups/${encodeURIComponent(backupDelete.dataset.backupDelete)}`);
+          notify2("\u5907\u4EFD\u5DF2\u5220\u9664\u3002");
+          openAdminModal2("backups");
+          return false;
+        } });
+        return;
+      }
+      const backupRestore = event.target.closest("[data-backup-restore]");
+      if (backupRestore) {
+        confirmDialog2({ title: "\u4ECE\u5907\u4EFD\u6062\u590D\u5168\u90E8\u6570\u636E", message: "\u8FD9\u4F1A\u7528\u6240\u9009\u5907\u4EFD\u66FF\u6362\u670D\u52A1\u5668\u5F53\u524D\u7684\u5168\u90E8\u4E66\u7A3F\u3001\u5386\u53F2\u4E0E\u8BBE\u7F6E\uFF0C\u6240\u6709\u5728\u7EBF\u6210\u5458\u90FD\u4F1A\u91CD\u65B0\u8F7D\u5165\u3002\u6062\u590D\u524D\u4F1A\u81EA\u52A8\u4E3A\u5F53\u524D\u72B6\u6001\u518D\u4FDD\u5B58\u4E00\u4EFD\u5FEB\u7167\u3002\u786E\u5B9A\u7EE7\u7EED\u5417\uFF1F", confirmLabel: "\u6062\u590D\u8FD9\u4EFD\u5907\u4EFD", onConfirm: async () => {
+          notify2("\u6B63\u5728\u6062\u590D\u5907\u4EFD\uFF0C\u8BF7\u7A0D\u5019\u2026", { type: "info" });
+          try {
+            await api2.post(`/api/backups/${encodeURIComponent(backupRestore.dataset.backupRestore)}/restore`, {});
+            closeModal2();
+            notify2("\u5907\u4EFD\u5DF2\u6062\u590D\uFF0C\u6B63\u5728\u91CD\u65B0\u8F7D\u5165\u4E66\u7A3F\u2026");
+            await hardReloadLibrary2({ reloadPreferences: true });
+          } catch (error) {
+            notify2(getErrorMessage2(error), { type: "error" });
+          }
+          return false;
+        } });
+        return;
+      }
+      if (event.target.closest("[data-library-import]")) {
+        closeModal2();
+        els2.fileInput.value = "";
+        els2.fileInput.click();
+      }
+    };
+    els2.modalBody.onchange = async (event) => {
+      const roleSelect = event.target.closest("[data-user-role]");
+      if (roleSelect) {
+        try {
+          await api2.patch(`/api/auth/users/${encodeURIComponent(roleSelect.dataset.userRole)}`, { role: roleSelect.value });
+          notify2("\u7528\u6237\u89D2\u8272\u5DF2\u66F4\u65B0\u3002");
+          await openAdminModal2("users");
+        } catch (error) {
+          notify2(getErrorMessage2(error), { type: "error" });
+          await openAdminModal2("users");
+        }
+      }
+    };
+    els2.modalBody.onsubmit = async (event) => {
+      if (event.target.id !== "invite-create-form") return;
+      event.preventDefault();
+      const form = event.target;
+      const button = $2("button[type=submit]", form);
+      busy2(button, true);
+      try {
+        const data = formToObject2(form);
+        const result = await api2.post("/api/auth/invites", { role: data.role, maxUses: Number(data.maxUses), expiresInHours: Number(data.expiresInHours) });
+        state2.extra.newInvite = result.invite;
+        notify2("\u9080\u8BF7\u7801\u5DF2\u751F\u6210\u3002");
+        await openAdminModal2("invites");
+      } catch (error) {
+        notify2(getErrorMessage2(error), { type: "error" });
+        busy2(button, false);
+      }
+    };
+    els2.modalBody.querySelectorAll("[data-user-toggle]").forEach((button) => button.addEventListener("click", async () => {
+      busy2(button, true);
+      try {
+        await api2.patch(`/api/auth/users/${encodeURIComponent(button.dataset.userToggle)}`, { disabled: button.dataset.userDisabled === "1" });
+        notify2(button.dataset.userDisabled === "1" ? "\u7528\u6237\u5DF2\u505C\u7528\u3002" : "\u7528\u6237\u5DF2\u91CD\u65B0\u542F\u7528\u3002");
+        await openAdminModal2("users");
+      } catch (error) {
+        notify2(getErrorMessage2(error), { type: "error" });
+        busy2(button, false);
+      }
+    }));
+  }
+  return { openAdminModal: openAdminModal2, openUserDispositionModal };
+}
+
 // public/src/writing-tools.mjs
 var AUTO_HEADING_RE = /^(?:[ \t\u3000]*)(?:(?:第[零一二三四五六七八九十百千万两〇0-9]{1,9}[章节回卷节集部话])(?:[\s：:·—\-、.，,].{0,80})?|(?:序章|楔子|引子|前言|尾声|终章|后记|番外(?:\s*[一二三四五六七八九十0-9]*)?)(?:[\s：:·—\-].{0,60})?|(?:Chapter|Prologue|Epilogue)\s*[0-9IVXLC]*(?:[\s：:.\-].{0,80})?)[ \t\u3000]*$/i;
 var MD_HEADING_RE = /^#{1,2}\s+(.+?)\s*#*\s*$/;
@@ -1278,6 +1672,319 @@ function typesetChineseText(rawText, { docType = "plain", indent = true, normali
     text,
     changed: text !== original
   };
+}
+
+// public/src/writing-modals.mjs
+function createWritingModals({
+  api: api2,
+  state: state2,
+  els: els2,
+  id: id2,
+  esc: esc2,
+  notify: notify2,
+  getErrorMessage: getErrorMessage2,
+  canEdit: canEdit2,
+  openModal: openModal2,
+  setModalError: setModalError2,
+  refreshLibrary: refreshLibrary2,
+  openChapter: openChapter2
+}) {
+  async function openBookPluginAccessModal2(bookId) {
+    const book = state2.books.find((item) => item.id === bookId);
+    if (!book) return;
+    let data;
+    try {
+      data = await api2.get(`/api/books/${encodeURIComponent(bookId)}/plugin-access`);
+    } catch (error) {
+      if (error?.status === 404) await refreshLibrary2({ keepEditor: true });
+      notify2(getErrorMessage2(error), { type: "error" });
+      return;
+    }
+    const grants = Array.isArray(data?.grants) ? data.grants : [];
+    const byId = new Map(grants.map((grant) => [String(grant.pluginId), grant]));
+    const known = state2.plugins.filter((plugin) => plugin.capabilities?.manuscripts === true);
+    const knownIds = new Set(known.map((plugin) => plugin.id));
+    const entries = [
+      ...known.map((plugin) => ({ id: plugin.id, name: plugin.name || plugin.id, status: plugin.enabled ? "" : "\u5DF2\u505C\u7528" })),
+      ...grants.filter((grant) => !knownIds.has(String(grant.pluginId))).map((grant) => ({ id: String(grant.pluginId), name: String(grant.pluginId), status: "\u672A\u52A0\u8F7D" }))
+    ];
+    const chapters = (book.chapters || []).filter((chapter) => !chapter.trashedAt);
+    const validChapterIds = new Set(chapters.map((chapter) => chapter.id));
+    const choices = entries.map((entry) => {
+      const grant = byId.get(entry.id) || {};
+      const audience = grant.audience === "members" ? "members" : "self";
+      const access = ["metadata", "preview", "read"].includes(grant.access) ? grant.access : "";
+      const selectedSet = new Set((Array.isArray(grant.chapterIds) ? grant.chapterIds : []).filter((chapterId) => validChapterIds.has(chapterId)));
+      const needsChapters = access === "preview" || access === "read";
+      const chapterList = chapters.length ? chapters.map((chapter, index) => `<label class="plugin-access-chapter"><input type="checkbox" data-plugin-access-chapter="${esc2(entry.id)}" value="${esc2(chapter.id)}" ${selectedSet.has(chapter.id) ? "checked" : ""}><span>${index + 1}. ${esc2(chapter.title || "\u672A\u547D\u540D\u7AE0\u8282")}</span></label>`).join("") : '<p class="hint-text">\u5F53\u524D\u4E66\u7A3F\u8FD8\u6CA1\u6709\u53EF\u9009\u7AE0\u8282\uFF0C\u8BF7\u5148\u521B\u5EFA\u7AE0\u8282\u6216\u9009\u62E9\u300C\u4EC5\u4E66\u7C4D/\u7AE0\u8282\u5143\u6570\u636E\u300D\u3002</p>';
+      return `<fieldset class="plugin-access-row" data-plugin-access-item="${esc2(entry.id)}"><legend>${esc2(entry.name)} <small>${esc2(entry.id)}${entry.status ? ` \xB7 ${esc2(entry.status)}` : ""}</small></legend><label class="field-label">\u53EF\u8BBF\u95EE\u8303\u56F4<select name="audience" data-plugin-access-audience="${esc2(entry.id)}"><option value="self" ${audience === "self" ? "selected" : ""}>\u4EC5\u6211\uFF08\u4E66\u4E3B\uFF09</option><option value="members" ${audience === "members" ? "selected" : ""}>\u672C\u4E66\u534F\u4F5C\u6210\u5458</option></select></label><label class="field-label">\u8BBF\u95EE\u7EA7\u522B<select name="access" data-plugin-access-level="${esc2(entry.id)}"><option value="" ${!access ? "selected" : ""}>\u62D2\u7EDD\u8BBF\u95EE</option><option value="metadata" ${access === "metadata" ? "selected" : ""}>\u4EC5\u4E66\u7C4D/\u7AE0\u8282\u5143\u6570\u636E</option><option value="preview" ${access === "preview" ? "selected" : ""}>\u6B63\u6587\u6458\u8981\u9884\u89C8\uFF08\u9700\u9009\u7AE0\u8282\uFF09</option><option value="read" ${access === "read" ? "selected" : ""}>\u8BFB\u53D6\u5B8C\u6574\u6B63\u6587\uFF08\u9700\u9009\u7AE0\u8282\uFF09</option></select></label><div class="plugin-access-chapters" data-plugin-access-chapters="${esc2(entry.id)}" ${needsChapters ? "" : "hidden"}><div class="plugin-access-chapters-head"><span data-plugin-access-count="${esc2(entry.id)}">\u5DF2\u9009 ${selectedSet.size} / ${chapters.length} \u7AE0</span>${chapters.length ? `<span class="plugin-access-chapter-btns"><button type="button" class="link-btn" data-plugin-chapters-all="${esc2(entry.id)}">\u5168\u9009</button><button type="button" class="link-btn" data-plugin-chapters-none="${esc2(entry.id)}">\u6E05\u7A7A</button></span>` : ""}</div><div class="plugin-access-chapter-list">${chapterList}</div><p class="hint-text">\u65B0\u589E\u7AE0\u8282\u4E0D\u4F1A\u81EA\u52A8\u83B7\u5F97\u6388\u6743\uFF1B\u6BCF\u6761\u6388\u6743\u6700\u591A\u9009\u62E9 500 \u4E2A\u7AE0\u8282\u3002</p></div></fieldset>`;
+    }).join("");
+    let revokeConfirmed = false;
+    const resetConfirm = () => {
+      revokeConfirmed = false;
+      const warn = els2.modalBody.querySelector("[data-plugin-access-warn]");
+      if (warn) {
+        warn.hidden = true;
+        warn.textContent = "";
+      }
+      const submitBtn = els2.modalActions.querySelector("[data-modal-submit]");
+      if (submitBtn) submitBtn.textContent = "\u4FDD\u5B58\u6388\u6743";
+      setModalError2("");
+    };
+    const updateCount = (pluginId) => {
+      const count = els2.modalBody.querySelectorAll(`[data-plugin-access-chapter="${CSS.escape(pluginId)}"]:checked`).length;
+      const badge = els2.modalBody.querySelector(`[data-plugin-access-count="${CSS.escape(pluginId)}"]`);
+      if (badge) badge.textContent = `\u5DF2\u9009 ${count} / ${chapters.length} \u7AE0`;
+    };
+    openModal2({
+      title: `\u63D2\u4EF6\u8BBF\u95EE\u6388\u6743 \xB7 ${book.title || "\u672A\u547D\u540D\u4E66\u7C4D"}`,
+      wide: true,
+      submitLabel: "\u4FDD\u5B58\u6388\u6743",
+      body: `${choices || '<p class="empty-line">\u5F53\u524D\u6CA1\u6709\u53EF\u6388\u6743\u7684\u63D2\u4EF6\u3002\u8BF7\u5728\u63D2\u4EF6\u6E05\u5355\u4E2D\u5B89\u88C5\u6216\u542F\u7528\uFF0C\u5E76\u5728 plugin.json \u58F0\u660E manuscriptAccess: true\u3002</p>'}<p class="hint-text">\u9ED8\u8BA4\u62D2\u7EDD\u8BBF\u95EE\u3002\u672A\u4FEE\u6539\u7684\u5DF2\u6709\u6388\u6743\uFF08\u542B\u5DF2\u505C\u7528\u63D2\u4EF6\uFF09\u4F1A\u4FDD\u7559\uFF1B\u6539\u4E3A\u300C\u62D2\u7EDD\u8BBF\u95EE\u300D\u53EF\u64A4\u9500\u6388\u6743\u3002</p><div class="admin-warning" data-plugin-access-warn hidden></div><div class="form-error" hidden></div>`,
+      onSubmit: async () => {
+        setModalError2("");
+        const out = [];
+        const revokedNames = [];
+        for (const entry of entries) {
+          const access = els2.modalBody.querySelector(`[data-plugin-access-level="${CSS.escape(entry.id)}"]`)?.value || "";
+          if (!access) {
+            if (byId.has(entry.id)) revokedNames.push(entry.name);
+            continue;
+          }
+          const audience = els2.modalBody.querySelector(`[data-plugin-access-audience="${CSS.escape(entry.id)}"]`)?.value === "members" ? "members" : "self";
+          const needsChapters = access === "preview" || access === "read";
+          const chapterIds = needsChapters ? [...els2.modalBody.querySelectorAll(`[data-plugin-access-chapter="${CSS.escape(entry.id)}"]:checked`)].map((input) => input.value) : [];
+          if (needsChapters && chapterIds.length === 0) {
+            setModalError2(`\u8BF7\u4E3A\u300C${entry.name}\u300D\u81F3\u5C11\u52FE\u9009 1 \u4E2A\u7AE0\u8282\uFF0C\u6216\u5C06\u8BBF\u95EE\u7EA7\u522B\u6539\u4E3A\u300C\u4EC5\u4E66\u7C4D/\u7AE0\u8282\u5143\u6570\u636E\u300D/\u300C\u62D2\u7EDD\u8BBF\u95EE\u300D\u3002`);
+            return false;
+          }
+          if (chapterIds.length > 500) {
+            setModalError2(`\u300C${entry.name}\u300D\u9009\u62E9\u7684\u7AE0\u8282\u6570\u8D85\u8FC7 500 \u7AE0\u4E0A\u9650\u3002`);
+            return false;
+          }
+          out.push({ pluginId: entry.id, audience, access, chapterIds });
+        }
+        if (revokedNames.length > 0 && !revokeConfirmed) {
+          revokeConfirmed = true;
+          const warn = els2.modalBody.querySelector("[data-plugin-access-warn]");
+          if (warn) {
+            warn.textContent = `\u5373\u5C06\u64A4\u9500\u300C${revokedNames.join("\u3001")}\u300D\u7684\u4E66\u7A3F\u8BBF\u95EE\u6388\u6743\uFF08\u64A4\u9500\u540E\u5BF9\u540E\u7EED\u8BFB\u53D6\u7ACB\u5373\u751F\u6548\uFF0C\u4E0D\u4F1A\u8FFD\u56DE\u5DF2\u9001\u8FBE\u7684\u5185\u5BB9\uFF09\u3002\u8BF7\u518D\u6B21\u70B9\u51FB\u300C\u786E\u8BA4\u4FDD\u5B58\u6388\u6743\u300D\u7EE7\u7EED\u3002`;
+            warn.hidden = false;
+          }
+          const submitBtn = els2.modalActions.querySelector("[data-modal-submit]");
+          if (submitBtn) submitBtn.textContent = "\u786E\u8BA4\u4FDD\u5B58\u6388\u6743";
+          return false;
+        }
+        try {
+          await api2.put(`/api/books/${encodeURIComponent(bookId)}/plugin-access`, { grants: out });
+        } catch (error) {
+          if (error?.status === 404) await refreshLibrary2({ keepEditor: true });
+          throw error;
+        }
+        notify2("\u63D2\u4EF6\u8BBF\u95EE\u6388\u6743\u5DF2\u4FDD\u5B58\u3002");
+      }
+    });
+    els2.modalBody.onchange = (event) => {
+      const levelSelect = event.target.closest("[data-plugin-access-level]");
+      if (levelSelect) {
+        const pluginId = levelSelect.dataset.pluginAccessLevel;
+        const box = els2.modalBody.querySelector(`[data-plugin-access-chapters="${CSS.escape(pluginId)}"]`);
+        if (box) box.hidden = !(levelSelect.value === "preview" || levelSelect.value === "read");
+        resetConfirm();
+        return;
+      }
+      const chapterInput = event.target.closest("[data-plugin-access-chapter]");
+      if (chapterInput) {
+        updateCount(chapterInput.dataset.pluginAccessChapter);
+        resetConfirm();
+        return;
+      }
+      if (event.target.closest("[data-plugin-access-audience]")) resetConfirm();
+    };
+    els2.modalBody.onclick = (event) => {
+      const allBtn = event.target.closest("[data-plugin-chapters-all]");
+      const noneBtn = event.target.closest("[data-plugin-chapters-none]");
+      if (!allBtn && !noneBtn) return;
+      const pluginId = allBtn ? allBtn.dataset.pluginChaptersAll : noneBtn.dataset.pluginChaptersNone;
+      const checked = Boolean(allBtn);
+      const inputs = [...els2.modalBody.querySelectorAll(`[data-plugin-access-chapter="${CSS.escape(pluginId)}"]`)];
+      inputs.forEach((input, idx) => {
+        input.checked = checked && idx < 500;
+      });
+      updateCount(pluginId);
+      resetConfirm();
+    };
+  }
+  function openTypesetModal2() {
+    if (!state2.chapter || !state2.editorRuntime) {
+      notify2("\u8BF7\u5148\u6253\u5F00\u4E00\u4E2A\u7AE0\u8282\u3002");
+      return;
+    }
+    if (!canEdit2() || state2.editorReadOnly) {
+      notify2("\u5F53\u524D\u7AE0\u8282\u4E3A\u53EA\u8BFB\u72B6\u6001\uFF0C\u4E0D\u80FD\u6392\u7248\u3002", { type: "error" });
+      return;
+    }
+    const docType = state2.chapter.docType || "markdown";
+    if (docType === "rich") {
+      notify2("\u5BCC\u6587\u672C\u7AE0\u8282\u4FDD\u7559\u53EF\u89C6\u5316\u6392\u7248\uFF0C\u8BF7\u4F7F\u7528\u5BCC\u6587\u672C\u5DE5\u5177\u680F\u8C03\u6574\u683C\u5F0F\u3002", { type: "info" });
+      return;
+    }
+    const isPlain = docType === "plain";
+    openModal2({
+      title: `\u4E2D\u6587\u4E00\u952E\u6392\u7248 \xB7 ${state2.chapter.title || "\u5F53\u524D\u7AE0\u8282"}`,
+      submitLabel: "\u5E94\u7528\u6392\u7248",
+      body: `<form id="typeset-form" class="form-stack">
+        <p class="hint-text">\u6574\u7406\u5F53\u524D${isPlain ? "\u7EAF\u6587\u672C" : " Markdown "}\u7AE0\u8282\u7684\u6BB5\u843D\u4E0E\u7A7A\u884C\uFF1B\u652F\u6301\u6309 <kbd>Ctrl+Z</kbd> \u4E00\u952E\u64A4\u9500\u3002</p>
+        ${isPlain ? '<label class="disposition-book-row"><input type="checkbox" name="indent" checked><span>\u6BB5\u9996\u81EA\u52A8\u52A0\u4E24\u4E2A\u5168\u89D2\u7A7A\u683C\uFF08\u3000\u3000\uFF09</span></label>' : '<p class="hint-text">Markdown \u6A21\u5F0F\u4F1A\u81EA\u52A8\u4FDD\u62A4\u4EE3\u7801\u5757\u3001\u6807\u9898\u3001\u5F15\u7528\u548C\u5217\u8868\u7ED3\u6784\u3002</p>'}
+        <label class="disposition-book-row"><input type="checkbox" name="normalizeBlankLines" checked><span>\u6E05\u7406\u884C\u5C3E\u591A\u4F59\u7A7A\u683C\uFF0C\u5E76\u5C06\u8FDE\u7EED\u7A7A\u884C\u5408\u5E76\u4E3A\u5355\u4E2A\u7A7A\u884C</span></label>
+        <label class="disposition-book-row"><input type="checkbox" name="fixPunctuation"><span>\u6807\u70B9\u89C4\u8303\uFF08<code>...</code> \u2192 <code>\u2026\u2026</code>\uFF0C<code>--</code> \u2192 <code>\u2014\u2014</code>\uFF09</span></label>
+        <div class="form-error" hidden></div>
+      </form>`,
+      onSubmit: async () => {
+        const form = id2("typeset-form");
+        const currentText = state2.editorRuntime?.getDocumentText?.() ?? "";
+        const result = typesetChineseText(currentText, {
+          docType,
+          indent: isPlain && Boolean(form?.querySelector('[name="indent"]')?.checked),
+          normalizeBlankLines: Boolean(form?.querySelector('[name="normalizeBlankLines"]')?.checked),
+          fixPunctuation: Boolean(form?.querySelector('[name="fixPunctuation"]')?.checked)
+        });
+        if (!result.changed) {
+          notify2("\u5F53\u524D\u7AE0\u8282\u6392\u7248\u5DF2\u7ECF\u5F88\u6574\u6D01\uFF0C\u65E0\u9700\u6539\u52A8\u3002");
+          return;
+        }
+        state2.editorRuntime.replaceDocumentText(result.text);
+        notify2("\u5DF2\u5B8C\u6210\u4E00\u952E\u6392\u7248\uFF08\u53EF\u6309 Ctrl+Z \u64A4\u9500\uFF09\u3002");
+      }
+    });
+  }
+  function openImportManuscriptModal2(bookId) {
+    const book = state2.books.find((item) => item.id === bookId);
+    if (!book) return;
+    if (!["owner", "editor"].includes(book.role)) {
+      notify2("\u53EA\u6709\u4E66\u4E3B\u548C\u7F16\u8F91\u8005\u53EF\u4EE5\u5BFC\u5165\u6587\u7A3F\u3002", { type: "error" });
+      return;
+    }
+    let rawText = "";
+    let fileName = "";
+    let parsed = { chapters: [], warning: "" };
+    const defaultDocType = book.defaultDocType === "plain" ? "plain" : "markdown";
+    const volumes = (book.volumes || []).map((v) => `<option value="${esc2(v.id)}">${esc2(v.title)}</option>`).join("");
+    openModal2({
+      title: `\u5BFC\u5165\u6587\u7A3F\uFF08\u81EA\u52A8\u5206\u7AE0\uFF09 \xB7 ${book.title || "\u672A\u547D\u540D\u4E66\u7C4D"}`,
+      wide: true,
+      submitLabel: "\u5F00\u59CB\u5BFC\u5165",
+      body: `<form id="import-manuscript-form" class="form-stack">
+        <p class="hint-text">\u9009\u62E9\u672C\u5730 <code>.txt</code> \u6216 <code>.md</code> \u6587\u7A3F\uFF0C\u81EA\u52A8\u8BC6\u522B\u7AE0\u56DE\u6807\u9898\u5E76\u6279\u91CF\u521B\u5EFA\u7AE0\u8282\uFF08\u5355\u6B21\u6700\u591A 500 \u7AE0\uFF09\u3002</p>
+        <label class="field-label">\u9009\u62E9\u6587\u7A3F\u6587\u4EF6<input type="file" name="file" accept=".txt,.md,.markdown,text/plain,text/markdown" required></label>
+        <div class="plugin-access-row" style="margin:0">
+          <label class="field-label">\u5206\u7AE0\u65B9\u5F0F<select name="mode">
+            <option value="auto" selected>\u667A\u80FD\u8BC6\u522B\uFF08\u7B2CX\u7AE0/\u56DE/\u8282\u3001\u5E8F\u7AE0\u3001Chapter \u7B49\uFF09</option>
+            <option value="markdown">\u6309 Markdown \u4E00/\u4E8C\u7EA7\u6807\u9898\uFF08# / ##\uFF09</option>
+            <option value="single">\u6574\u7BC7\u5408\u5E76\u4E3A\u5355\u4E2A\u7AE0\u8282</option>
+            <option value="regex">\u81EA\u5B9A\u4E49\u6807\u9898\u6B63\u5219</option>
+          </select></label>
+          <label class="field-label">\u7AE0\u8282\u683C\u5F0F<select name="docType">
+            <option value="plain" ${defaultDocType === "plain" ? "selected" : ""}>\u7EAF\u6587\u672C</option>
+            <option value="markdown" ${defaultDocType === "markdown" ? "selected" : ""}>Markdown</option>
+          </select></label>
+          <label class="field-label" data-import-regex-wrap hidden style="grid-column:1 / -1">\u81EA\u5B9A\u4E49\u6B63\u5219\uFF08\u5339\u914D\u6574\u884C\u4F5C\u4E3A\u7AE0\u8282\u6807\u9898\uFF09<input type="text" name="customPattern" placeholder="\u4F8B\u5982\uFF1A^\u7B2C[0-9]+\u8BDD"></label>
+          <label class="field-label" style="grid-column:1 / -1">\u5BFC\u5165\u5230\u5206\u5377<select name="volumeId"><option value="">\u672A\u5206\u5377</option>${volumes}</select></label>
+        </div>
+        <div data-import-summary class="hint-text">\u5C1A\u672A\u9009\u62E9\u6587\u4EF6\u3002</div>
+        <div data-import-preview class="import-preview-list" hidden></div>
+        <div class="form-error" hidden></div>
+      </form>`,
+      onSubmit: async () => {
+        setModalError2("");
+        if (!rawText.trim()) {
+          setModalError2("\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u975E\u7A7A\u7684 TXT \u6216 Markdown \u6587\u4EF6\u3002");
+          return false;
+        }
+        if (!parsed.chapters.length) {
+          setModalError2(parsed.warning || "\u672A\u80FD\u89E3\u6790\u51FA\u6709\u6548\u7AE0\u8282\u3002");
+          return false;
+        }
+        const form = id2("import-manuscript-form");
+        const docType = form?.querySelector('[name="docType"]')?.value === "plain" ? "plain" : "markdown";
+        const volumeId = form?.querySelector('[name="volumeId"]')?.value || null;
+        const summaryEl = els2.modalBody.querySelector("[data-import-summary]");
+        let firstCreatedId = null;
+        let created = 0;
+        for (const ch of parsed.chapters) {
+          if (summaryEl) summaryEl.textContent = `\u6B63\u5728\u5BFC\u5165 ${created + 1} / ${parsed.chapters.length}\uFF1A${ch.title}\u2026`;
+          const res = await api2.post(`/api/books/${encodeURIComponent(bookId)}/chapters`, {
+            title: ch.title,
+            content: ch.content,
+            docType,
+            volumeId
+          });
+          if (!firstCreatedId && res?.chapter?.id) firstCreatedId = res.chapter.id;
+          created += 1;
+        }
+        await refreshLibrary2({ bookId, keepEditor: true });
+        if (firstCreatedId) await openChapter2(bookId, firstCreatedId);
+        notify2(`\u5DF2\u6210\u529F\u5BFC\u5165 ${created} \u4E2A\u7AE0\u8282\u3002`);
+      }
+    });
+    const refreshPreview = () => {
+      const form = id2("import-manuscript-form");
+      const mode = form?.querySelector('[name="mode"]')?.value || "auto";
+      const customPattern = form?.querySelector('[name="customPattern"]')?.value || "";
+      const regexWrap = els2.modalBody.querySelector("[data-import-regex-wrap]");
+      if (regexWrap) regexWrap.hidden = mode !== "regex";
+      const summaryEl = els2.modalBody.querySelector("[data-import-summary]");
+      const previewEl = els2.modalBody.querySelector("[data-import-preview]");
+      if (!rawText) {
+        if (summaryEl) summaryEl.textContent = "\u5C1A\u672A\u9009\u62E9\u6587\u4EF6\u3002";
+        if (previewEl) previewEl.hidden = true;
+        return;
+      }
+      const baseTitle = fileName.replace(/\.(txt|md|markdown)$/i, "") || "\u5BFC\u5165\u7AE0\u8282";
+      parsed = splitManuscriptIntoChapters(rawText, { mode, customPattern, defaultTitle: baseTitle });
+      const totalWords = parsed.chapters.reduce((sum, ch) => sum + (ch.wordCount || 0), 0);
+      if (summaryEl) {
+        summaryEl.textContent = parsed.chapters.length ? `\u8BC6\u522B\u5230 ${parsed.chapters.length} \u7AE0\uFF0C\u7EA6 ${totalWords.toLocaleString()} \u5B57${parsed.warning ? `\uFF08${parsed.warning}\uFF09` : ""}` : parsed.warning || "\u672A\u89E3\u6790\u5230\u7AE0\u8282\u3002";
+      }
+      if (previewEl) {
+        if (!parsed.chapters.length) {
+          previewEl.hidden = true;
+          previewEl.innerHTML = "";
+        } else {
+          previewEl.hidden = false;
+          previewEl.innerHTML = parsed.chapters.slice(0, 60).map((ch, idx) => `<div class="import-preview-row"><span>${idx + 1}. ${esc2(ch.title)}</span><small>${ch.wordCount} \u5B57</small></div>`).join("") + (parsed.chapters.length > 60 ? `<div class="import-preview-row"><span>\u2026 \u5176\u4F59 ${parsed.chapters.length - 60} \u7AE0</span><small></small></div>` : "");
+        }
+      }
+      setModalError2("");
+    };
+    els2.modalBody.onchange = async (event) => {
+      const fileInput = event.target.closest('input[type="file"]');
+      if (fileInput) {
+        const file = fileInput.files?.[0];
+        if (!file) {
+          rawText = "";
+          fileName = "";
+          refreshPreview();
+          return;
+        }
+        if (file.size > 20 * 1024 * 1024) {
+          setModalError2("\u5355\u4E2A\u6587\u7A3F\u6587\u4EF6\u4E0D\u80FD\u8D85\u8FC7 20 MB\u3002");
+          return;
+        }
+        fileName = file.name || "";
+        rawText = await file.text();
+        const docTypeSelect = els2.modalBody.querySelector('[name="docType"]');
+        if (docTypeSelect && /\.(md|markdown)$/i.test(fileName)) docTypeSelect.value = "markdown";
+        refreshPreview();
+        return;
+      }
+      if (event.target.closest('[name="mode"]')) refreshPreview();
+    };
+    els2.modalBody.oninput = (event) => {
+      if (event.target.closest('[name="customPattern"]')) refreshPreview();
+    };
+  }
+  return { openBookPluginAccessModal: openBookPluginAccessModal2, openTypesetModal: openTypesetModal2, openImportManuscriptModal: openImportManuscriptModal2 };
 }
 
 // public/src/snapshot-sync.mjs
@@ -5019,131 +5726,31 @@ function openBookMenu(bookId, trigger) {
     book.role === "owner" && { label: "\u79FB\u5165\u56DE\u6536\u7AD9", danger: true, run: () => confirmDeleteBook(book) }
   ]);
 }
-async function openBookPluginAccessModal(bookId) {
-  const book = state.books.find((item) => item.id === bookId);
-  if (!book) return;
-  let data;
-  try {
-    data = await api.get(`/api/books/${encodeURIComponent(bookId)}/plugin-access`);
-  } catch (error) {
-    if (error?.status === 404) await refreshLibrary({ keepEditor: true });
-    notify(getErrorMessage(error), { type: "error" });
-    return;
-  }
-  const grants = Array.isArray(data?.grants) ? data.grants : [];
-  const byId = new Map(grants.map((grant) => [String(grant.pluginId), grant]));
-  const known = state.plugins.filter((plugin) => plugin.capabilities?.manuscripts === true);
-  const knownIds = new Set(known.map((plugin) => plugin.id));
-  const entries = [
-    ...known.map((plugin) => ({ id: plugin.id, name: plugin.name || plugin.id, status: plugin.enabled ? "" : "\u5DF2\u505C\u7528" })),
-    ...grants.filter((grant) => !knownIds.has(String(grant.pluginId))).map((grant) => ({ id: String(grant.pluginId), name: String(grant.pluginId), status: "\u672A\u52A0\u8F7D" }))
-  ];
-  const chapters = (book.chapters || []).filter((chapter) => !chapter.trashedAt);
-  const validChapterIds = new Set(chapters.map((chapter) => chapter.id));
-  const choices = entries.map((entry) => {
-    const grant = byId.get(entry.id) || {};
-    const audience = grant.audience === "members" ? "members" : "self";
-    const access = ["metadata", "preview", "read"].includes(grant.access) ? grant.access : "";
-    const selectedSet = new Set((Array.isArray(grant.chapterIds) ? grant.chapterIds : []).filter((id2) => validChapterIds.has(id2)));
-    const needsChapters = access === "preview" || access === "read";
-    const chapterList = chapters.length ? chapters.map((chapter, index) => `<label class="plugin-access-chapter"><input type="checkbox" data-plugin-access-chapter="${esc(entry.id)}" value="${esc(chapter.id)}" ${selectedSet.has(chapter.id) ? "checked" : ""}><span>${index + 1}. ${esc(chapter.title || "\u672A\u547D\u540D\u7AE0\u8282")}</span></label>`).join("") : '<p class="hint-text">\u5F53\u524D\u4E66\u7A3F\u8FD8\u6CA1\u6709\u53EF\u9009\u7AE0\u8282\uFF0C\u8BF7\u5148\u521B\u5EFA\u7AE0\u8282\u6216\u9009\u62E9\u300C\u4EC5\u4E66\u7C4D/\u7AE0\u8282\u5143\u6570\u636E\u300D\u3002</p>';
-    return `<fieldset class="plugin-access-row" data-plugin-access-item="${esc(entry.id)}"><legend>${esc(entry.name)} <small>${esc(entry.id)}${entry.status ? ` \xB7 ${esc(entry.status)}` : ""}</small></legend><label class="field-label">\u53EF\u8BBF\u95EE\u8303\u56F4<select name="audience" data-plugin-access-audience="${esc(entry.id)}"><option value="self" ${audience === "self" ? "selected" : ""}>\u4EC5\u6211\uFF08\u4E66\u4E3B\uFF09</option><option value="members" ${audience === "members" ? "selected" : ""}>\u672C\u4E66\u534F\u4F5C\u6210\u5458</option></select></label><label class="field-label">\u8BBF\u95EE\u7EA7\u522B<select name="access" data-plugin-access-level="${esc(entry.id)}"><option value="" ${!access ? "selected" : ""}>\u62D2\u7EDD\u8BBF\u95EE</option><option value="metadata" ${access === "metadata" ? "selected" : ""}>\u4EC5\u4E66\u7C4D/\u7AE0\u8282\u5143\u6570\u636E</option><option value="preview" ${access === "preview" ? "selected" : ""}>\u6B63\u6587\u6458\u8981\u9884\u89C8\uFF08\u9700\u9009\u7AE0\u8282\uFF09</option><option value="read" ${access === "read" ? "selected" : ""}>\u8BFB\u53D6\u5B8C\u6574\u6B63\u6587\uFF08\u9700\u9009\u7AE0\u8282\uFF09</option></select></label><div class="plugin-access-chapters" data-plugin-access-chapters="${esc(entry.id)}" ${needsChapters ? "" : "hidden"}><div class="plugin-access-chapters-head"><span data-plugin-access-count="${esc(entry.id)}">\u5DF2\u9009 ${selectedSet.size} / ${chapters.length} \u7AE0</span>${chapters.length ? `<span class="plugin-access-chapter-btns"><button type="button" class="link-btn" data-plugin-chapters-all="${esc(entry.id)}">\u5168\u9009</button><button type="button" class="link-btn" data-plugin-chapters-none="${esc(entry.id)}">\u6E05\u7A7A</button></span>` : ""}</div><div class="plugin-access-chapter-list">${chapterList}</div><p class="hint-text">\u65B0\u589E\u7AE0\u8282\u4E0D\u4F1A\u81EA\u52A8\u83B7\u5F97\u6388\u6743\uFF1B\u6BCF\u6761\u6388\u6743\u6700\u591A\u9009\u62E9 500 \u4E2A\u7AE0\u8282\u3002</p></div></fieldset>`;
-  }).join("");
-  let revokeConfirmed = false;
-  const resetConfirm = () => {
-    revokeConfirmed = false;
-    const warn = els.modalBody.querySelector("[data-plugin-access-warn]");
-    if (warn) {
-      warn.hidden = true;
-      warn.textContent = "";
-    }
-    const submitBtn = els.modalActions.querySelector("[data-modal-submit]");
-    if (submitBtn) submitBtn.textContent = "\u4FDD\u5B58\u6388\u6743";
-    setModalError("");
-  };
-  const updateCount = (pluginId) => {
-    const count = els.modalBody.querySelectorAll(`[data-plugin-access-chapter="${CSS.escape(pluginId)}"]:checked`).length;
-    const badge = els.modalBody.querySelector(`[data-plugin-access-count="${CSS.escape(pluginId)}"]`);
-    if (badge) badge.textContent = `\u5DF2\u9009 ${count} / ${chapters.length} \u7AE0`;
-  };
-  openModal({
-    title: `\u63D2\u4EF6\u8BBF\u95EE\u6388\u6743 \xB7 ${book.title || "\u672A\u547D\u540D\u4E66\u7C4D"}`,
-    wide: true,
-    submitLabel: "\u4FDD\u5B58\u6388\u6743",
-    body: `${choices || '<p class="empty-line">\u5F53\u524D\u6CA1\u6709\u53EF\u6388\u6743\u7684\u63D2\u4EF6\u3002\u8BF7\u5728\u63D2\u4EF6\u6E05\u5355\u4E2D\u5B89\u88C5\u6216\u542F\u7528\uFF0C\u5E76\u5728 plugin.json \u58F0\u660E manuscriptAccess: true\u3002</p>'}<p class="hint-text">\u9ED8\u8BA4\u62D2\u7EDD\u8BBF\u95EE\u3002\u672A\u4FEE\u6539\u7684\u5DF2\u6709\u6388\u6743\uFF08\u542B\u5DF2\u505C\u7528\u63D2\u4EF6\uFF09\u4F1A\u4FDD\u7559\uFF1B\u6539\u4E3A\u300C\u62D2\u7EDD\u8BBF\u95EE\u300D\u53EF\u64A4\u9500\u6388\u6743\u3002</p><div class="admin-warning" data-plugin-access-warn hidden></div><div class="form-error" hidden></div>`,
-    onSubmit: async () => {
-      setModalError("");
-      const out = [];
-      const revokedNames = [];
-      for (const entry of entries) {
-        const access = els.modalBody.querySelector(`[data-plugin-access-level="${CSS.escape(entry.id)}"]`)?.value || "";
-        if (!access) {
-          if (byId.has(entry.id)) revokedNames.push(entry.name);
-          continue;
-        }
-        const audience = els.modalBody.querySelector(`[data-plugin-access-audience="${CSS.escape(entry.id)}"]`)?.value === "members" ? "members" : "self";
-        const needsChapters = access === "preview" || access === "read";
-        const chapterIds = needsChapters ? [...els.modalBody.querySelectorAll(`[data-plugin-access-chapter="${CSS.escape(entry.id)}"]:checked`)].map((input) => input.value) : [];
-        if (needsChapters && chapterIds.length === 0) {
-          setModalError(`\u8BF7\u4E3A\u300C${entry.name}\u300D\u81F3\u5C11\u52FE\u9009 1 \u4E2A\u7AE0\u8282\uFF0C\u6216\u5C06\u8BBF\u95EE\u7EA7\u522B\u6539\u4E3A\u300C\u4EC5\u4E66\u7C4D/\u7AE0\u8282\u5143\u6570\u636E\u300D/\u300C\u62D2\u7EDD\u8BBF\u95EE\u300D\u3002`);
-          return false;
-        }
-        if (chapterIds.length > 500) {
-          setModalError(`\u300C${entry.name}\u300D\u9009\u62E9\u7684\u7AE0\u8282\u6570\u8D85\u8FC7 500 \u7AE0\u4E0A\u9650\u3002`);
-          return false;
-        }
-        out.push({ pluginId: entry.id, audience, access, chapterIds });
-      }
-      if (revokedNames.length > 0 && !revokeConfirmed) {
-        revokeConfirmed = true;
-        const warn = els.modalBody.querySelector("[data-plugin-access-warn]");
-        if (warn) {
-          warn.textContent = `\u5373\u5C06\u64A4\u9500\u300C${revokedNames.join("\u3001")}\u300D\u7684\u4E66\u7A3F\u8BBF\u95EE\u6388\u6743\uFF08\u64A4\u9500\u540E\u5BF9\u540E\u7EED\u8BFB\u53D6\u7ACB\u5373\u751F\u6548\uFF0C\u4E0D\u4F1A\u8FFD\u56DE\u5DF2\u9001\u8FBE\u7684\u5185\u5BB9\uFF09\u3002\u8BF7\u518D\u6B21\u70B9\u51FB\u300C\u786E\u8BA4\u4FDD\u5B58\u6388\u6743\u300D\u7EE7\u7EED\u3002`;
-          warn.hidden = false;
-        }
-        const submitBtn = els.modalActions.querySelector("[data-modal-submit]");
-        if (submitBtn) submitBtn.textContent = "\u786E\u8BA4\u4FDD\u5B58\u6388\u6743";
-        return false;
-      }
-      try {
-        await api.put(`/api/books/${encodeURIComponent(bookId)}/plugin-access`, { grants: out });
-      } catch (error) {
-        if (error?.status === 404) await refreshLibrary({ keepEditor: true });
-        throw error;
-      }
-      notify("\u63D2\u4EF6\u8BBF\u95EE\u6388\u6743\u5DF2\u4FDD\u5B58\u3002");
-    }
+var writingModalsInstance = null;
+function writingModals() {
+  return writingModalsInstance ||= createWritingModals({
+    api,
+    state,
+    els,
+    id,
+    esc,
+    notify,
+    getErrorMessage,
+    canEdit,
+    openModal,
+    setModalError,
+    refreshLibrary,
+    openChapter
   });
-  els.modalBody.onchange = (event) => {
-    const levelSelect = event.target.closest("[data-plugin-access-level]");
-    if (levelSelect) {
-      const pluginId = levelSelect.dataset.pluginAccessLevel;
-      const box = els.modalBody.querySelector(`[data-plugin-access-chapters="${CSS.escape(pluginId)}"]`);
-      if (box) box.hidden = !(levelSelect.value === "preview" || levelSelect.value === "read");
-      resetConfirm();
-      return;
-    }
-    const chapterInput = event.target.closest("[data-plugin-access-chapter]");
-    if (chapterInput) {
-      updateCount(chapterInput.dataset.pluginAccessChapter);
-      resetConfirm();
-      return;
-    }
-    if (event.target.closest("[data-plugin-access-audience]")) resetConfirm();
-  };
-  els.modalBody.onclick = (event) => {
-    const allBtn = event.target.closest("[data-plugin-chapters-all]");
-    const noneBtn = event.target.closest("[data-plugin-chapters-none]");
-    if (!allBtn && !noneBtn) return;
-    const pluginId = allBtn ? allBtn.dataset.pluginChaptersAll : noneBtn.dataset.pluginChaptersNone;
-    const checked = Boolean(allBtn);
-    const inputs = [...els.modalBody.querySelectorAll(`[data-plugin-access-chapter="${CSS.escape(pluginId)}"]`)];
-    inputs.forEach((input, idx) => {
-      input.checked = checked && idx < 500;
-    });
-    updateCount(pluginId);
-    resetConfirm();
-  };
+}
+function openBookPluginAccessModal(bookId) {
+  return writingModals().openBookPluginAccessModal(bookId);
+}
+function openTypesetModal() {
+  return writingModals().openTypesetModal();
+}
+function openImportManuscriptModal(bookId) {
+  return writingModals().openImportManuscriptModal(bookId);
 }
 function openChapterMenu(bookId, chapterId, trigger) {
   const book = state.books.find((item) => item.id === bookId);
@@ -6428,374 +7035,32 @@ async function openSchemaSettings(pluginId, bookId = null) {
     });
   }
 }
-async function openAdminModal(tab = "users") {
-  if (!isAdmin()) {
-    notify("\u53EA\u6709\u4E66\u623F\u7BA1\u7406\u5458\u53EF\u4EE5\u6253\u5F00\u7BA1\u7406\u9762\u677F\u3002", { type: "error" });
-    return;
-  }
-  const active = ["users", "invites", "backups", "library"].includes(tab) ? tab : "users";
-  const multi = state.authMode === "multi";
-  const manages = canManageBookroom();
-  let users = [], invites = [], backups = [], registrations = [], resets = [], loadError = "";
-  try {
-    const [u, b] = await Promise.all([api.get("/api/auth/users"), api.get("/api/backups")]);
-    users = u.users || [];
-    backups = b.backups || [];
-    state.extra.backupInfo = { autoIntervalMs: b.autoIntervalMs ?? (b.autoIntervalHours ? b.autoIntervalHours * 36e5 : 0), autoIntervalHours: b.autoIntervalHours, keepAuto: b.keepAuto, lastError: b.lastError || "", lastAutoAt: b.lastAutoAt || null, nextAutoAt: b.nextAutoAt || null };
-    if (multi && active === "invites") {
-      const [i, r] = await Promise.all([api.get("/api/auth/invites"), api.get("/api/auth/registration-requests")]);
-      invites = i.invites || [];
-      registrations = r.requests || [];
-    }
-    if (multi && active === "users") resets = (await api.get("/api/auth/password-resets")).requests || [];
-  } catch (error) {
-    loadError = getErrorMessage(error);
-  }
-  const userRows = users.map((user) => {
-    const isSelf = user.id === state.user?.id;
-    const canModify = multi && manages && !isSelf && user.role !== "owner" && (user.role !== "steward" || state.user?.role === "owner");
-    const roles = canModify ? ["member", "admin", ...state.user?.role === "owner" ? ["steward"] : []] : [user.role];
-    const actions = canModify ? `<span class="admin-row-actions"><button type="button" class="btn btn-outline btn-sm" data-user-toggle="${esc(user.id)}" data-user-disabled="${user.disabled ? "0" : "1"}">${user.disabled ? "\u542F\u7528" : "\u505C\u7528"}</button>${user.disabled ? `<button type="button" class="btn btn-outline btn-sm" data-user-disposition="${esc(user.id)}">\u4E66\u7A3F\u5904\u7F6E\u2026</button><button type="button" class="link-btn danger" data-user-delete="${esc(user.id)}">\u5220\u9664\u7528\u6237\u2026</button>` : ""}</span>` : "";
-    return `<div class="admin-row"><span class="user-avatar">${esc([...user.displayName || user.username || "\u4F5C"][0])}</span><div class="admin-row-main"><strong>${esc(user.displayName || user.username || "\u672A\u547D\u540D")} ${isSelf ? "<small>\uFF08\u4F60\uFF09</small>" : ""}</strong><small>@${esc(user.username || "\u2014")} \xB7 ${user.disabled ? "\u5DF2\u505C\u7528" : "\u6B63\u5E38"} \xB7 \u52A0\u5165\u4E8E ${esc(fmtDateTime(user.createdAt))}</small></div><select data-user-role="${esc(user.id)}" aria-label="\u7528\u6237\u89D2\u8272" ${canModify ? "" : "disabled"}>${roles.map((role) => `<option value="${role}" ${user.role === role ? "selected" : ""}>${esc(bookroomRoleLabel(role))}</option>`).join("")}</select>${actions}</div>`;
-  }).join("") || '<p class="empty-line">\u8FD8\u6CA1\u6709\u7528\u6237\u3002</p>';
-  const inviteRows = invites.map((invite) => `<div class="admin-row"><div class="admin-row-main"><strong><code class="invite-code">${esc(invite.code || invite.id)}</code></strong><small>\u89D2\u8272\uFF1A${invite.role === "admin" ? "\u7BA1\u7406\u5458" : "\u6210\u5458"} \xB7 \u5DF2\u7528 ${invite.uses || 0}/${invite.maxUses || 1} \xB7 ${invite.revokedAt ? "\u5DF2\u64A4\u9500" : invite.expiresAt ? `\u6709\u6548\u81F3 ${esc(fmtDateTime(invite.expiresAt))}` : "\u957F\u671F\u6709\u6548"}${invite.expired ? " \xB7 \u5DF2\u8FC7\u671F" : ""}</small></div><button type="button" class="link-btn danger" data-invite-revoke="${esc(invite.id)}" ${invite.revokedAt ? "disabled" : ""}>\u64A4\u9500</button></div>`).join("") || '<p class="empty-line">\u8FD8\u6CA1\u6709\u9080\u8BF7\u7801\u3002\u521B\u5EFA\u4E00\u4E2A\uFF0C\u53D1\u7ED9\u4FE1\u4EFB\u7684\u4EBA\u3002</p>';
-  const backupRows = backups.map((backup) => `<div class="admin-row"><div class="admin-row-main"><strong>${esc(backup.filename || backup.id)}</strong><small>${esc(backup.kind === "auto" ? "\u81EA\u52A8\u5907\u4EFD" : backup.kind === "pre-restore" ? "\u6062\u590D\u524D\u5FEB\u7167" : "\u624B\u52A8\u5907\u4EFD")} \xB7 ${esc(fmtDateTime(backup.createdAt))} \xB7 ${(Number(backup.size ?? backup.sizeBytes ?? 0) / 1024).toFixed(1)} KB${backup.reason ? ` \xB7 ${esc(backup.reason)}` : ""}</small></div><span class="admin-row-actions"><a class="btn btn-outline btn-sm" href="/api/backups/${encodeURIComponent(backup.id)}/download" download>\u4E0B\u8F7D</a>${state.user?.role === "owner" ? `<button type="button" class="btn btn-outline btn-sm" data-backup-verify="${esc(backup.id)}">\u68C0\u67E5\u5907\u4EFD</button><button type="button" class="btn btn-outline btn-sm" data-backup-restore="${esc(backup.id)}">\u6062\u590D</button>` : ""}<button type="button" class="link-btn danger" data-backup-delete="${esc(backup.id)}">\u5220\u9664</button></span></div>`).join("") || '<p class="empty-line">\u8FD8\u6CA1\u6709\u5907\u4EFD\u3002\u70B9\u51FB\u300C\u7ACB\u5373\u5907\u4EFD\u300D\u4FDD\u5B58\u4E00\u4EFD\u5B8C\u6574\u5FEB\u7167\u3002</p>';
-  const tabs = `<div class="pref-tabs admin-tabs">${[["users", "\u7528\u6237\u4E0E\u89D2\u8272"], ["invites", "\u9080\u8BF7\u4E0E\u6CE8\u518C"], ["backups", "\u5907\u4EFD\u4E0E\u6062\u590D"], ["library", "\u6574\u5E93\u5BFC\u5165\u5BFC\u51FA"]].map(([key, label]) => `<button type="button" role="tab" class="pref-tab ${active === key ? "is-active" : ""}" data-admin-tab="${key}">${label}</button>`).join("")}</div>`;
-  let pane = "";
-  if (active === "users") pane = `<div class="pref-section"><h3>\u4E66\u623F\u6210\u5458</h3><p class="hint-text">${multi ? "\u53EA\u6709\u4E3B\u4EBA\u53EF\u4EE5\u4EFB\u514D\u4E66\u623F\u4E3B\u7406\u3002\u4E66\u623F\u89D2\u8272\u4E0D\u6539\u53D8\u4EFB\u4F55\u4E66\u7A3F\u7684\u6240\u6709\u6743\u6216\u534F\u4F5C\u6743\u9650\u3002" : "\u5F53\u524D\u4E3A\u672C\u5730\u517C\u5BB9\u6A21\u5F0F\uFF1A\u53EA\u6709\u4F60\u4E00\u4E2A\u672C\u5730\u4F5C\u8005\u3002"}</p><div class="admin-list">${userRows}</div></div>${multi ? `<div class="pref-section"><h3>\u5BC6\u7801\u91CD\u7F6E\u7533\u8BF7</h3><p class="hint-text">\u8BF7\u901A\u8FC7\u539F\u6709\u53EF\u4FE1\u8054\u7CFB\u65B9\u5F0F\u6838\u5BF9\u7533\u8BF7\u4EBA\u672C\u4EBA\uFF0C\u518D\u5411\u672C\u4EBA\u7D22\u53D6\u6838\u5BF9\u7801\u3002\u6279\u51C6\u540E\u7531\u7533\u8BF7\u4EBA\u81EA\u5DF1\u8BBE\u7F6E\u65B0\u5BC6\u7801\u3002</p><div class="admin-list">${resets.map((r) => `<div class="admin-row"><div class="admin-row-main"><strong>${esc(r.displayName || r.username)}</strong><small>@${esc(r.username)} \xB7 ${r.status === "approved" ? "\u5DF2\u6279\u51C6" : "\u5F85\u5BA1\u6279"} \xB7 ${esc(fmtDateTime(r.createdAt))}</small></div>${r.status === "pending" ? `<button class="btn btn-outline btn-sm" type="button" data-reset-approve="${esc(r.id)}">\u6838\u5BF9\u5E76\u6279\u51C6</button>` : ""}<button class="link-btn danger" type="button" data-reset-reject="${esc(r.id)}">\u62D2\u7EDD</button></div>`).join("") || '<p class="empty-line">\u6682\u65E0\u5BC6\u7801\u91CD\u7F6E\u7533\u8BF7\u3002</p>'}</div></div>` : ""}`;
-  else if (active === "invites") {
-    const open = state.bootstrap?.registrationOpen !== false;
-    const newInvite = state.extra.newInvite;
-    pane = `<div class="pref-section"><h3>\u6CE8\u518C\u5F00\u5173</h3><div class="admin-toggle-row"><div><strong>${open ? "\u5141\u8BB8\u51ED\u9080\u8BF7\u7801\u6CE8\u518C" : "\u5DF2\u6682\u505C\u65B0\u6CE8\u518C"}</strong><p class="hint-text">\u5373\u4F7F\u5173\u95ED\uFF0C\u5DF2\u767B\u5F55\u7528\u6237\u4E0E\u5DF2\u6709\u9080\u8BF7\u4ECD\u53EF\u4F7F\u7528\uFF1B\u5173\u95ED\u540E\u65B0\u8D26\u53F7\u6CE8\u518C\u4F1A\u88AB\u62D2\u7EDD\u3002</p></div><button type="button" class="btn ${open ? "btn-outline" : "btn-primary"} btn-sm" data-admin-registration="${open ? "close" : "open"}">${open ? "\u6682\u505C\u65B0\u6CE8\u518C" : "\u91CD\u65B0\u5F00\u653E\u6CE8\u518C"}</button></div></div>
-      <div class="pref-section"><h3>\u521B\u5EFA\u9080\u8BF7\u7801</h3><form id="invite-create-form" class="invite-form"><label class="field-label">\u89D2\u8272<select name="role"><option value="member">\u6210\u5458\uFF08\u53EF\u88AB\u6388\u4E88\u4E66\u7A3F\u6743\u9650\uFF09</option><option value="admin">\u7BA1\u7406\u5458\uFF08\u53EF\u7BA1\u7406\u4E66\u623F\uFF09</option></select></label><label class="field-label">\u6700\u591A\u4F7F\u7528\u6B21\u6570<input name="maxUses" type="number" min="1" max="100" value="1"></label><label class="field-label">\u6709\u6548\u5C0F\u65F6\u6570<input name="expiresInHours" type="number" min="0.1" step="0.1" value="72"></label><button type="submit" class="btn btn-primary btn-sm">\u751F\u6210\u9080\u8BF7\u7801</button></form>${newInvite ? `<div class="invite-result"><strong>\u65B0\u9080\u8BF7\u7801\u5DF2\u751F\u6210</strong><code class="invite-code">${esc(newInvite.code)}</code><span class="hint-text">\u53EA\u5728\u8FD9\u91CC\u5B8C\u6574\u663E\u793A\u4E00\u6B21\uFF0C\u8BF7\u590D\u5236\u5E76\u53D1\u9001\u7ED9\u5BF9\u65B9\uFF1B\u5BF9\u65B9\u5728\u767B\u5F55\u9875\u300C\u7528\u9080\u8BF7\u7801\u6CE8\u518C\u300D\u8F93\u5165\u3002</span><button type="button" class="btn btn-outline btn-sm" data-invite-copy="${esc(newInvite.code)}">\u590D\u5236\u9080\u8BF7\u7801</button></div>` : ""}</div>
-      ${multi ? `<div class="pref-section"><h3>\u65E0\u9080\u8BF7\u7801\u6CE8\u518C\u7533\u8BF7</h3><p class="hint-text">\u5F00\u542F\u540E\uFF0C\u6CA1\u6709\u9080\u8BF7\u7801\u7684\u4EBA\u53EF\u63D0\u4EA4\u7533\u8BF7\uFF0C\u6279\u51C6\u524D\u4E0D\u80FD\u767B\u5F55\u3002\u6279\u51C6\u540E\u83B7\u5F97\u666E\u901A\u6210\u5458\u8D26\u53F7\u3002</p>${manages ? `<button class="btn btn-outline btn-sm" type="button" data-reg-settings>${state.bootstrap?.registrationApplicationsOpen ? "\u5173\u95ED\u65E0\u9080\u8BF7\u7801\u7533\u8BF7" : "\u5F00\u542F\u65E0\u9080\u8BF7\u7801\u7533\u8BF7"}</button>` : ""}<div class="admin-list">${registrations.filter((r) => r.status === "pending").map((r) => `<div class="admin-row"><div class="admin-row-main"><strong>${esc(r.displayName || r.username)}</strong><small>@${esc(r.username)} \xB7 ${esc(fmtDateTime(r.createdAt))}</small></div><button class="btn btn-outline btn-sm" type="button" data-reg-id="${esc(r.id)}" data-reg-decision="approve">\u6279\u51C6</button><button class="link-btn danger" type="button" data-reg-id="${esc(r.id)}" data-reg-decision="reject">\u62D2\u7EDD</button></div>`).join("") || '<p class="empty-line">\u6682\u65E0\u5F85\u5BA1\u6279\u7684\u6CE8\u518C\u7533\u8BF7\u3002</p>'}</div></div>` : ""}
-      <div class="pref-section"><h3>\u5DF2\u6709\u9080\u8BF7</h3><div class="admin-list invite-scroll" tabindex="0" aria-label="\u5DF2\u6709\u9080\u8BF7">${inviteRows}</div></div>`;
-  } else if (active === "backups") {
-    const info = state.extra.backupInfo || {};
-    const autoPolicy = !info.autoIntervalMs ? "\u81EA\u52A8\u5B9A\u65F6\u5907\u4EFD\u5DF2\u5173\u95ED\u3002" : info.autoIntervalHours ? `\u81EA\u52A8\u5907\u4EFD\u95F4\u9694\uFF1A\u6BCF ${info.autoIntervalHours} \u5C0F\u65F6\uFF0C\u4FDD\u7559\u6700\u8FD1 ${info.keepAuto ?? "\u82E5\u5E72"} \u4EFD\u81EA\u52A8\u5907\u4EFD\u3002` : `\u81EA\u52A8\u5907\u4EFD\u95F4\u9694\uFF1A\u6BCF ${Math.round(info.autoIntervalMs / 1e3)} \u79D2\uFF0C\u4FDD\u7559\u6700\u8FD1 ${info.keepAuto ?? "\u82E5\u5E72"} \u4EFD\u81EA\u52A8\u5907\u4EFD\u3002`;
-    const autoState = info.autoIntervalMs ? `<p class="hint-text">\u81EA\u52A8\u5907\u4EFD\u72B6\u6001\uFF1A${info.lastAutoAt ? `\u4E0A\u6B21\u6210\u529F ${esc(fmtDateTime(info.lastAutoAt))}` : "\u5C1A\u65E0\u81EA\u52A8\u5907\u4EFD\u8BB0\u5F55"}${info.nextAutoAt ? ` \xB7 \u4E0B\u6B21\u68C0\u67E5 ${esc(fmtDateTime(info.nextAutoAt))}` : ""}\u3002\u53EA\u5728\u4E66\u7A3F\u5185\u5BB9\u6709\u53D8\u5316\u65F6\u65B0\u589E\u5907\u4EFD\uFF0C\u5185\u5BB9\u672A\u53D8\u4F1A\u8DF3\u8FC7\u3002</p>` : "";
-    pane = `<div class="pref-section"><div class="admin-head-row"><div><h3>\u5B8C\u6574\u5907\u4EFD</h3><p class="hint-text">\u6BCF\u4EFD\u5907\u4EFD\u5305\u542B\u4E66\u7A3F\u3001\u5386\u53F2\u3001\u8D26\u53F7\uFF08\u5BC6\u7801\u54C8\u5E0C\uFF09\u3001\u534F\u4F5C\u72B6\u6001\u3001\u63D2\u4EF6\u6570\u636E\u4E0E\u8BBE\u7F6E\u3002${autoPolicy}</p>${autoState}</div><button type="button" class="btn btn-primary btn-sm" data-backup-now>\u7ACB\u5373\u5907\u4EFD</button></div>${info.lastError ? `<p class="error-text">\u4E0A\u6B21\u81EA\u52A8\u5907\u4EFD\u5931\u8D25\uFF1A${esc(info.lastError)}</p>` : ""}<div class="admin-warning">\u6062\u590D\u5907\u4EFD\u4F1A\u66FF\u6362\u5F53\u524D\u5168\u90E8\u6570\u636E\uFF0C\u6240\u6709\u5728\u7EBF\u6210\u5458\u4F1A\u91CD\u65B0\u8F7D\u5165\u4E66\u7A3F\uFF1B\u6062\u590D\u524D\u7CFB\u7EDF\u4F1A\u81EA\u52A8\u518D\u4FDD\u5B58\u4E00\u4EFD\u5F53\u524D\u5FEB\u7167\u3002\u5EFA\u8BAE\u5148\u4E0B\u8F7D\u4E00\u4EFD\u5907\u4EFD\u5230\u5B89\u5168\u7684\u4F4D\u7F6E\u3002</div></div><div class="pref-section"><h3>\u5907\u4EFD\u8BB0\u5F55</h3><div class="admin-list">${backupRows}</div></div>`;
-  } else pane = `<div class="pref-section"><h3>\u5BFC\u51FA\u6574\u5E93</h3><p class="hint-text">\u5BFC\u51FA\u4E3A\u4E00\u672C\u53EF\u8FC1\u79FB\u7684 JSON \u6587\u4EF6\uFF0C\u5305\u542B\u4E66\u7A3F\u3001\u7AE0\u8282\u3001\u5386\u53F2\u5FEB\u7167\u3001\u5927\u7EB2\u4E0E\u6807\u7B7E\uFF08\u4E0D\u5305\u542B\u8D26\u53F7\u5BC6\u7801\u4E0E\u63D2\u4EF6\u6570\u636E\uFF09\u3002\u9002\u5408\u8FC1\u79FB\u5230\u53E6\u4E00\u53F0\u670D\u52A1\u5668\u6216\u505A\u79BB\u7EBF\u7559\u6863\u3002</p><a class="btn btn-outline btn-sm" href="/api/library/export" download>\u4E0B\u8F7D\u6574\u5E93 JSON</a></div><div class="pref-section"><h3>\u5BFC\u5165\u6574\u5E93</h3><p class="hint-text">\u5BFC\u5165\u4F1A\u628A\u6587\u4EF6\u91CC\u7684\u4E66\u7A3F\u52A0\u5165\u5F53\u524D\u4E66\u623F\uFF0C\u5E76\u4E3A\u540C\u540D\u4E66\u7C4D\u81EA\u52A8\u52A0\u300C\uFF08\u5BFC\u5165\uFF09\u300D\u540E\u7F00\uFF0C\u4E0D\u4F1A\u8986\u76D6\u5DF2\u6709\u4E66\u7A3F\u3002\u8BF7\u53EA\u5BFC\u5165\u4F60\u81EA\u5DF1\u4FE1\u4EFB\u7684 JSON\u3002</p><button type="button" class="btn btn-primary btn-sm" data-library-import>\u9009\u62E9 JSON \u6587\u4EF6\u5E76\u5BFC\u5165</button></div>`;
-  openModal({ title: "\u4E66\u623F\u7BA1\u7406", wide: true, hideActions: true, body: `<div class="admin-shell">${tabs}<div class="admin-pane">${loadError ? `<p class="error-text">${esc(loadError)}</p>` : ""}${pane}</div></div>` });
-  els.modalBody.onclick = async (event) => {
-    const tabBtn = event.target.closest("[data-admin-tab]");
-    if (tabBtn) {
-      openAdminModal(tabBtn.dataset.adminTab);
-      return;
-    }
-    const dispositionBtn = event.target.closest("[data-user-disposition]");
-    if (dispositionBtn) {
-      const user = users.find((entry) => entry.id === dispositionBtn.dataset.userDisposition);
-      if (user?.disabled) await openUserDispositionModal(user);
-      return;
-    }
-    const deleteUserBtn = event.target.closest("[data-user-delete]");
-    if (deleteUserBtn) {
-      const user = users.find((entry) => entry.id === deleteUserBtn.dataset.userDelete);
-      if (!user?.disabled) return;
-      confirmDialog({
-        title: "\u6C38\u4E45\u5220\u9664\u7528\u6237",
-        confirmLabel: "\u5220\u9664\u7528\u6237",
-        message: `\u786E\u5B9A\u5220\u9664 @${user.username} \u5417\uFF1F\u8D26\u53F7\u548C\u767B\u5F55\u8BB0\u5F55\u5C06\u88AB\u5220\u9664\uFF0C\u6B64\u64CD\u4F5C\u65E0\u6CD5\u64A4\u9500\u3002\u4E66\u7A3F\u4E0E\u534F\u4F5C\u5386\u53F2\u4F1A\u4FDD\u7559\uFF1B\u5982\u679C\u8BE5\u7528\u6237\u4ECD\u62E5\u6709\u4E66\u7A3F\uFF0C\u9700\u5148\u8F6C\u8BA9\u4E66\u4E3B\u3002`,
-        onConfirm: async () => {
-          await api.delete(`/api/auth/users/${encodeURIComponent(user.id)}`);
-          notify("\u7528\u6237\u5DF2\u5220\u9664\u3002");
-          await openAdminModal("users");
-        }
-      });
-      return;
-    }
-    const regSetting = event.target.closest("[data-reg-settings]");
-    if (regSetting) {
-      busy(regSetting, true);
-      try {
-        const { registrationApplicationsOpen } = await api.put("/api/auth/registration-requests/settings", { open: !state.bootstrap?.registrationApplicationsOpen });
-        state.bootstrap = { ...state.bootstrap, registrationApplicationsOpen };
-        await openAdminModal("invites");
-      } catch (error) {
-        notify(getErrorMessage(error), { type: "error" });
-      } finally {
-        busy(regSetting, false);
-      }
-      return;
-    }
-    const regDecision = event.target.closest("[data-reg-decision]");
-    if (regDecision) {
-      busy(regDecision, true);
-      try {
-        await api.patch(`/api/auth/registration-requests/${encodeURIComponent(regDecision.dataset.regId)}`, { decision: regDecision.dataset.regDecision });
-        await openAdminModal("invites");
-      } catch (error) {
-        notify(getErrorMessage(error), { type: "error" });
-      } finally {
-        busy(regDecision, false);
-      }
-      return;
-    }
-    const resetApprove = event.target.closest("[data-reset-approve]");
-    const resetReject = event.target.closest("[data-reset-reject]");
-    if (resetApprove || resetReject) {
-      const approving = Boolean(resetApprove);
-      const resetId = resetApprove?.dataset.resetApprove || resetReject.dataset.resetReject;
-      openModal({ title: approving ? "\u6838\u5BF9\u5BC6\u7801\u91CD\u7F6E\u7533\u8BF7" : "\u62D2\u7EDD\u5BC6\u7801\u91CD\u7F6E\u7533\u8BF7", submitLabel: approving ? "\u6279\u51C6\u91CD\u7F6E" : "\u62D2\u7EDD\u7533\u8BF7", body: `${approving ? `<form id="reset-approval-form" class="form-stack"><small>\u7533\u8BF7\u7F16\u53F7\uFF1A${esc(resetId)}</small><label class="field-label">\u7533\u8BF7\u4EBA\u63D0\u4F9B\u7684\u6838\u5BF9\u7801<input name="verificationCode" required maxlength="16" autocomplete="off" spellcheck="false"></label><label><input name="identityVerified" required type="checkbox"> \u6211\u5DF2\u901A\u8FC7\u539F\u6709\u53EF\u4FE1\u8054\u7CFB\u65B9\u5F0F\u786E\u8BA4\u662F\u8D26\u53F7\u672C\u4EBA</label></form>` : "<p>\u62D2\u7EDD\u540E\uFF0C\u6B64\u7533\u8BF7\u4E0D\u80FD\u7528\u6765\u8BBE\u7F6E\u65B0\u5BC6\u7801\u3002</p>"}<div class="form-error" hidden></div>`, onSubmit: async () => {
-        const form = id("reset-approval-form");
-        if (approving && !form?.reportValidity()) return false;
-        const values = approving ? new FormData(form) : null;
-        await api.patch(`/api/auth/password-resets/${encodeURIComponent(resetId)}`, approving ? { decision: "approve", verificationCode: values.get("verificationCode"), identityVerified: values.has("identityVerified") } : { decision: "reject" });
-        await openAdminModal("users");
-        return false;
-      } });
-      return;
-    }
-    const regBtn = event.target.closest("[data-admin-registration]");
-    if (regBtn) {
-      try {
-        const next = regBtn.dataset.adminRegistration === "open";
-        const result = await api.put("/api/auth/registration", { open: next });
-        state.bootstrap = { ...state.bootstrap || {}, registrationOpen: result.registrationOpen ?? result.open ?? next };
-        notify(next ? "\u5DF2\u5F00\u653E\u9080\u8BF7\u7801\u6CE8\u518C\u3002" : "\u5DF2\u6682\u505C\u65B0\u6CE8\u518C\u3002");
-        openAdminModal("invites");
-      } catch (error) {
-        notify(getErrorMessage(error), { type: "error" });
-      }
-      return;
-    }
-    const revokeBtn = event.target.closest("[data-invite-revoke]");
-    if (revokeBtn) {
-      try {
-        await api.delete(`/api/auth/invites/${encodeURIComponent(revokeBtn.dataset.inviteRevoke)}`);
-        notify("\u9080\u8BF7\u7801\u5DF2\u64A4\u9500\u3002");
-        openAdminModal("invites");
-      } catch (error) {
-        notify(getErrorMessage(error), { type: "error" });
-      }
-      return;
-    }
-    const copyBtn = event.target.closest("[data-invite-copy]");
-    if (copyBtn) {
-      try {
-        await navigator.clipboard.writeText(copyBtn.dataset.inviteCopy);
-        notify("\u9080\u8BF7\u7801\u5DF2\u590D\u5236\u3002");
-      } catch {
-        notify("\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u9009\u4E2D\u9080\u8BF7\u7801\u590D\u5236\u3002", { type: "error" });
-      }
-      return;
-    }
-    const backupNow = event.target.closest("[data-backup-now]");
-    if (backupNow) {
-      busy(backupNow, true);
-      try {
-        const result = await api.post("/api/backups", { reason: "manual" });
-        state.extra.newInvite = null;
-        notify(`\u5DF2\u521B\u5EFA\u5907\u4EFD${result.backup?.filename ? `\uFF1A${result.backup.filename}` : ""}\u3002`);
-        await openAdminModal("backups");
-      } catch (error) {
-        notify(getErrorMessage(error), { type: "error" });
-        busy(backupNow, false);
-      }
-      return;
-    }
-    const backupVerify = event.target.closest("[data-backup-verify]");
-    if (backupVerify) {
-      busy(backupVerify, true);
-      try {
-        const result = await api.post(`/api/backups/${encodeURIComponent(backupVerify.dataset.backupVerify)}/verify`, {});
-        notify(`\u5907\u4EFD\u68C0\u67E5\u901A\u8FC7\uFF1A${result.fileCount} \u4E2A\u6587\u4EF6\uFF0C\u672A\u6267\u884C\u6062\u590D\u3002`, { type: "success" });
-      } catch (error) {
-        notify(`\u5907\u4EFD\u68C0\u67E5\u672A\u901A\u8FC7\uFF1A${getErrorMessage(error)}`, { type: "error" });
-      } finally {
-        busy(backupVerify, false);
-      }
-      return;
-    }
-    const backupDelete = event.target.closest("[data-backup-delete]");
-    if (backupDelete) {
-      confirmDialog({ title: "\u5220\u9664\u5907\u4EFD", message: "\u5220\u9664\u540E\u8FD9\u4EFD\u5907\u4EFD\u65E0\u6CD5\u6062\u590D\uFF1B\u73B0\u6709\u4E66\u7A3F\u4E0D\u4F1A\u53D7\u5F71\u54CD\u3002", confirmLabel: "\u5220\u9664\u5907\u4EFD", onConfirm: async () => {
-        await api.delete(`/api/backups/${encodeURIComponent(backupDelete.dataset.backupDelete)}`);
-        notify("\u5907\u4EFD\u5DF2\u5220\u9664\u3002");
-        openAdminModal("backups");
-        return false;
-      } });
-      return;
-    }
-    const backupRestore = event.target.closest("[data-backup-restore]");
-    if (backupRestore) {
-      confirmDialog({ title: "\u4ECE\u5907\u4EFD\u6062\u590D\u5168\u90E8\u6570\u636E", message: "\u8FD9\u4F1A\u7528\u6240\u9009\u5907\u4EFD\u66FF\u6362\u670D\u52A1\u5668\u5F53\u524D\u7684\u5168\u90E8\u4E66\u7A3F\u3001\u5386\u53F2\u4E0E\u8BBE\u7F6E\uFF0C\u6240\u6709\u5728\u7EBF\u6210\u5458\u90FD\u4F1A\u91CD\u65B0\u8F7D\u5165\u3002\u6062\u590D\u524D\u4F1A\u81EA\u52A8\u4E3A\u5F53\u524D\u72B6\u6001\u518D\u4FDD\u5B58\u4E00\u4EFD\u5FEB\u7167\u3002\u786E\u5B9A\u7EE7\u7EED\u5417\uFF1F", confirmLabel: "\u6062\u590D\u8FD9\u4EFD\u5907\u4EFD", onConfirm: async () => {
-        notify("\u6B63\u5728\u6062\u590D\u5907\u4EFD\uFF0C\u8BF7\u7A0D\u5019\u2026", { type: "info" });
-        try {
-          await api.post(`/api/backups/${encodeURIComponent(backupRestore.dataset.backupRestore)}/restore`, {});
-          closeModal();
-          notify("\u5907\u4EFD\u5DF2\u6062\u590D\uFF0C\u6B63\u5728\u91CD\u65B0\u8F7D\u5165\u4E66\u7A3F\u2026");
-          await hardReloadLibrary({ reloadPreferences: true });
-        } catch (error) {
-          notify(getErrorMessage(error), { type: "error" });
-        }
-        return false;
-      } });
-      return;
-    }
-    if (event.target.closest("[data-library-import]")) {
-      closeModal();
-      els.fileInput.value = "";
-      els.fileInput.click();
-    }
-  };
-  els.modalBody.onchange = async (event) => {
-    const roleSelect = event.target.closest("[data-user-role]");
-    if (roleSelect) {
-      try {
-        await api.patch(`/api/auth/users/${encodeURIComponent(roleSelect.dataset.userRole)}`, { role: roleSelect.value });
-        notify("\u7528\u6237\u89D2\u8272\u5DF2\u66F4\u65B0\u3002");
-        await openAdminModal("users");
-      } catch (error) {
-        notify(getErrorMessage(error), { type: "error" });
-        await openAdminModal("users");
-      }
-    }
-  };
-  els.modalBody.onsubmit = async (event) => {
-    if (event.target.id !== "invite-create-form") return;
-    event.preventDefault();
-    const form = event.target;
-    const button = $("button[type=submit]", form);
-    busy(button, true);
-    try {
-      const data = formToObject(form);
-      const result = await api.post("/api/auth/invites", { role: data.role, maxUses: Number(data.maxUses), expiresInHours: Number(data.expiresInHours) });
-      state.extra.newInvite = result.invite;
-      notify("\u9080\u8BF7\u7801\u5DF2\u751F\u6210\u3002");
-      await openAdminModal("invites");
-    } catch (error) {
-      notify(getErrorMessage(error), { type: "error" });
-      busy(button, false);
-    }
-  };
-  els.modalBody.querySelectorAll("[data-user-toggle]").forEach((button) => button.addEventListener("click", async () => {
-    busy(button, true);
-    try {
-      await api.patch(`/api/auth/users/${encodeURIComponent(button.dataset.userToggle)}`, { disabled: button.dataset.userDisabled === "1" });
-      notify(button.dataset.userDisabled === "1" ? "\u7528\u6237\u5DF2\u505C\u7528\u3002" : "\u7528\u6237\u5DF2\u91CD\u65B0\u542F\u7528\u3002");
-      await openAdminModal("users");
-    } catch (error) {
-      notify(getErrorMessage(error), { type: "error" });
-      busy(button, false);
-    }
-  }));
-}
-async function openUserDispositionModal(user) {
-  let data;
-  try {
-    data = await api.get(`/api/auth/users/${encodeURIComponent(user.id)}/book-disposition`);
-  } catch (error) {
-    notify(getErrorMessage(error), { type: "error" });
-    return;
-  }
-  const books = Array.isArray(data?.books) ? data.books : [];
-  const recipients = Array.isArray(data?.recipients) ? data.recipients : [];
-  const displayName = user.displayName || user.username || user.id;
-  if (!books.length) {
-    openModal({
-      title: `\u4E66\u7A3F\u5904\u7F6E \xB7 ${displayName}`,
-      submitLabel: "\u8FD4\u56DE\u7528\u6237\u7BA1\u7406",
-      cancelLabel: "\u5173\u95ED",
-      body: `<p>\u505C\u7528\u8D26\u53F7 <strong>@${esc(user.username || user.id)}</strong> \u540D\u4E0B\u5DF2\u6CA1\u6709\u4E66\u7A3F\uFF08\u542B\u56DE\u6536\u7AD9\uFF09\u3002</p><p class="hint-text">\u5982\u9700\u6E05\u7406\u8BE5\u8D26\u53F7\uFF0C\u53EF\u8FD4\u56DE\u300C\u7528\u6237\u4E0E\u89D2\u8272\u300D\u6267\u884C\u5220\u9664\u3002</p>`,
-      onSubmit: async () => {
-        await openAdminModal("users");
-        return false;
-      }
-    });
-    return;
-  }
-  const canTransfer = recipients.length > 0;
-  const bookRows = books.map((book) => `<label class="disposition-book-row"><input type="checkbox" data-disposition-book value="${esc(book.id)}" checked><span class="disposition-book-meta"><strong>${esc(book.title || "\u672A\u547D\u540D\u4E66\u7C4D")}${book.trashedAt ? ' <span class="role-pill">\u56DE\u6536\u7AD9</span>' : ""}</strong><small>\u534F\u4F5C\u8005 ${Number(book.collaboratorCount || 0)} \u4EBA \xB7 \u66F4\u65B0\u4E8E ${esc(fmtDateTime(book.updatedAt))}</small></span></label>`).join("");
-  const recipientOptions = recipients.map((r) => `<option value="${esc(r.id)}">${esc(r.displayName || r.username)} (@${esc(r.username)} \xB7 ${esc(bookroomRoleLabel(r.role))})</option>`).join("");
-  openModal({
-    title: `\u4E66\u7A3F\u5904\u7F6E \xB7 ${displayName}`,
-    wide: true,
-    submitLabel: canTransfer ? "\u786E\u8BA4\u8F6C\u8BA9\u4E66\u4E3B" : "\u8FD4\u56DE\u7528\u6237\u7BA1\u7406",
-    cancelLabel: "\u8FD4\u56DE",
-    body: `<form id="disposition-form" class="form-stack">
-      <p class="hint-text">\u539F\u4E66\u4E3B <strong>@${esc(user.username || user.id)}</strong> \u540D\u4E0B\u5171\u6709 <strong>${books.length}</strong> \u672C\u4E66\u7A3F\uFF08\u542B\u56DE\u6536\u7AD9\uFF09\u3002\u6B64\u64CD\u4F5C\u4EC5\u8F6C\u8BA9\u6240\u6709\u6743\uFF0C\u4E0D\u4F1A\u66B4\u9732\u6B63\u6587\u3001\u4E0D\u4F1A\u5220\u9664\u7AE0\u8282\u6216\u5386\u53F2\u3001\u4E0D\u4F1A\u79FB\u51FA\u56DE\u6536\u7AD9\uFF0C\u4E14\u4F1A\u6E05\u9664\u539F\u4E66\u4E3B\u7684\u63D2\u4EF6\u6388\u6743\u3002</p>
-      ${canTransfer ? `
-      <label class="field-label">\u63A5\u6536\u65B0\u4E66\u4E3B<select name="targetUserId" required>${recipientOptions}</select></label>
-      <label class="disposition-book-row"><input type="checkbox" name="transferAll" data-disposition-all><span>\u8F6C\u8BA9\u540D\u4E0B\u5168\u90E8 ${books.length} \u672C\u4E66\u7A3F\uFF08\u542B\u56DE\u6536\u7AD9\uFF09</span></label>
-      <div class="plugin-access-chapters-head"><span data-disposition-count>\u5DF2\u9009 ${books.length} / ${books.length} \u672C</span><span class="plugin-access-chapter-btns"><button type="button" class="link-btn" data-disposition-select-all>\u5168\u9009</button><button type="button" class="link-btn" data-disposition-select-none>\u6E05\u7A7A</button></span></div>
-      <div class="disposition-book-list" data-disposition-list>${bookRows}</div>
-      <label class="field-label">\u8F6C\u8BA9\u539F\u56E0\uFF081\u2013160 \u5B57\uFF0C\u5C06\u8BB0\u5165\u4E66\u623F\u64CD\u4F5C\u65E5\u5FD7\uFF09<input name="reason" type="text" required maxlength="160" placeholder="\u4F8B\u5982\uFF1A\u505C\u7528\u8D26\u53F7\u4EA4\u63A5" autocomplete="off"></label>
-      ` : '<div class="admin-warning">\u5F53\u524D\u6CA1\u6709\u53EF\u63A5\u6536\u4E66\u7A3F\u7684\u6D3B\u8DC3\u8D26\u53F7\uFF0C\u65E0\u6CD5\u6267\u884C\u8F6C\u8BA9\u3002\u8BF7\u5148\u786E\u4FDD\u5B58\u5728\u5176\u4ED6\u672A\u505C\u7528\u6210\u5458\u3002</div>'}
-      <div class="form-error" hidden></div>
-    </form>`,
-    onSubmit: async () => {
-      if (!canTransfer) {
-        await openAdminModal("users");
-        return false;
-      }
-      setModalError("");
-      const form = id("disposition-form");
-      const targetUserId = form?.querySelector('[name="targetUserId"]')?.value || "";
-      const transferAll = Boolean(form?.querySelector("[data-disposition-all]")?.checked);
-      const reason = String(form?.querySelector('[name="reason"]')?.value || "").replace(/[\r\n]+/g, " ").trim();
-      const bookIds = [...els.modalBody.querySelectorAll("[data-disposition-book]:checked")].map((input) => input.value);
-      if (!targetUserId) {
-        setModalError("\u8BF7\u9009\u62E9\u63A5\u6536\u4E66\u7A3F\u7684\u65B0\u4E66\u4E3B\u3002");
-        return false;
-      }
-      if (!transferAll && !bookIds.length) {
-        setModalError("\u8BF7\u81F3\u5C11\u9009\u62E9 1 \u672C\u4E66\u7A3F\uFF0C\u6216\u52FE\u9009\u300C\u8F6C\u8BA9\u540D\u4E0B\u5168\u90E8\u4E66\u7A3F\u300D\u3002");
-        return false;
-      }
-      if (!reason || reason.length > 160) {
-        setModalError("\u8BF7\u586B\u5199 1\u2013160 \u5B57\u7684\u8F6C\u8BA9\u539F\u56E0\u3002");
-        return false;
-      }
-      const payload = transferAll ? { targetUserId, all: true, reason } : { targetUserId, bookIds, reason };
-      try {
-        const result = await api.post(`/api/auth/users/${encodeURIComponent(user.id)}/book-disposition`, payload);
-        const count = Array.isArray(result?.transferredIds) ? result.transferredIds.length : transferAll ? books.length : bookIds.length;
-        const remaining = Number(result?.remainingCount || 0);
-        notify(`\u5DF2\u539F\u5B50\u8F6C\u8BA9 ${count} \u672C\u4E66\u7A3F${remaining > 0 ? `\uFF0C\u540D\u4E0B\u8FD8\u5269 ${remaining} \u672C\u3002` : "\uFF0C\u540D\u4E0B\u5DF2\u65E0\u4E66\u7A3F\u3002"}`);
-        if (remaining > 0) await openUserDispositionModal(user);
-        else await openAdminModal("users");
-        return false;
-      } catch (error) {
-        if (error?.status === 409) {
-          notify("\u4E66\u7A3F\u5F52\u5C5E\u5DF2\u53D8\u5316\uFF0C\u6B63\u5728\u5237\u65B0\u5217\u8868\u2026", { type: "error" });
-          await openUserDispositionModal(user);
-          return false;
-        }
-        throw error;
-      }
-    }
+var adminUiInstance = null;
+function adminUi() {
+  return adminUiInstance ||= createAdminUi({
+    api,
+    state,
+    els,
+    id,
+    $,
+    esc,
+    busy,
+    notify,
+    getErrorMessage,
+    fmtDateTime,
+    bookroomRoleLabel,
+    isAdmin,
+    canManageBookroom,
+    openModal,
+    closeModal,
+    confirmDialog,
+    setModalError,
+    formToObject,
+    hardReloadLibrary
   });
-  const syncCount = () => {
-    const allChecked = Boolean(els.modalBody.querySelector("[data-disposition-all]")?.checked);
-    const inputs = [...els.modalBody.querySelectorAll("[data-disposition-book]")];
-    inputs.forEach((input) => {
-      input.disabled = allChecked;
-    });
-    const count = allChecked ? books.length : inputs.filter((input) => input.checked).length;
-    const badge = els.modalBody.querySelector("[data-disposition-count]");
-    if (badge) badge.textContent = allChecked ? `\u5DF2\u9009\u5168\u90E8 ${books.length} \u672C` : `\u5DF2\u9009 ${count} / ${books.length} \u672C`;
-  };
-  els.modalBody.onchange = (event) => {
-    if (event.target.closest("[data-disposition-all]") || event.target.closest("[data-disposition-book]")) {
-      syncCount();
-      setModalError("");
-    }
-  };
-  els.modalBody.onclick = (event) => {
-    const allBtn = event.target.closest("[data-disposition-select-all]");
-    const noneBtn = event.target.closest("[data-disposition-select-none]");
-    if (!allBtn && !noneBtn) return;
-    const allToggle = els.modalBody.querySelector("[data-disposition-all]");
-    if (allToggle) allToggle.checked = false;
-    els.modalBody.querySelectorAll("[data-disposition-book]").forEach((input) => {
-      input.checked = Boolean(allBtn);
-      input.disabled = false;
-    });
-    syncCount();
-    setModalError("");
-  };
+}
+function openAdminModal(tab = "users") {
+  return adminUi().openAdminModal(tab);
 }
 var MOBILE_VIEWPORT_QUERY = "(max-width: 900px)";
 var viewportSyncFrame = 0;
@@ -6919,175 +7184,6 @@ function toggleTypewriterMode(force) {
   els.appView?.classList.toggle("typewriter-mode", want);
   if (want) scheduleTypewriterCenter();
   notify(want ? "\u5DF2\u5F00\u542F\u6253\u5B57\u673A\u6A21\u5F0F\uFF1A\u8F93\u5165\u65F6\u5149\u6807\u884C\u5C06\u81EA\u52A8\u4FDD\u6301\u5C45\u4E2D\u3002" : "\u5DF2\u5173\u95ED\u6253\u5B57\u673A\u6A21\u5F0F\u3002", { duration: 2200 });
-}
-function openTypesetModal() {
-  if (!state.chapter || !state.editorRuntime) {
-    notify("\u8BF7\u5148\u6253\u5F00\u4E00\u4E2A\u7AE0\u8282\u3002");
-    return;
-  }
-  if (!canEdit() || state.editorReadOnly) {
-    notify("\u5F53\u524D\u7AE0\u8282\u4E3A\u53EA\u8BFB\u72B6\u6001\uFF0C\u4E0D\u80FD\u6392\u7248\u3002", { type: "error" });
-    return;
-  }
-  const docType = state.chapter.docType || "markdown";
-  if (docType === "rich") {
-    notify("\u5BCC\u6587\u672C\u7AE0\u8282\u4FDD\u7559\u53EF\u89C6\u5316\u6392\u7248\uFF0C\u8BF7\u4F7F\u7528\u5BCC\u6587\u672C\u5DE5\u5177\u680F\u8C03\u6574\u683C\u5F0F\u3002", { type: "info" });
-    return;
-  }
-  const isPlain = docType === "plain";
-  openModal({
-    title: `\u4E2D\u6587\u4E00\u952E\u6392\u7248 \xB7 ${state.chapter.title || "\u5F53\u524D\u7AE0\u8282"}`,
-    submitLabel: "\u5E94\u7528\u6392\u7248",
-    body: `<form id="typeset-form" class="form-stack">
-      <p class="hint-text">\u6574\u7406\u5F53\u524D${isPlain ? "\u7EAF\u6587\u672C" : " Markdown "}\u7AE0\u8282\u7684\u6BB5\u843D\u4E0E\u7A7A\u884C\uFF1B\u652F\u6301\u6309 <kbd>Ctrl+Z</kbd> \u4E00\u952E\u64A4\u9500\u3002</p>
-      ${isPlain ? '<label class="disposition-book-row"><input type="checkbox" name="indent" checked><span>\u6BB5\u9996\u81EA\u52A8\u52A0\u4E24\u4E2A\u5168\u89D2\u7A7A\u683C\uFF08\u3000\u3000\uFF09</span></label>' : '<p class="hint-text">Markdown \u6A21\u5F0F\u4F1A\u81EA\u52A8\u4FDD\u62A4\u4EE3\u7801\u5757\u3001\u6807\u9898\u3001\u5F15\u7528\u548C\u5217\u8868\u7ED3\u6784\u3002</p>'}
-      <label class="disposition-book-row"><input type="checkbox" name="normalizeBlankLines" checked><span>\u6E05\u7406\u884C\u5C3E\u591A\u4F59\u7A7A\u683C\uFF0C\u5E76\u5C06\u8FDE\u7EED\u7A7A\u884C\u5408\u5E76\u4E3A\u5355\u4E2A\u7A7A\u884C</span></label>
-      <label class="disposition-book-row"><input type="checkbox" name="fixPunctuation"><span>\u6807\u70B9\u89C4\u8303\uFF08<code>...</code> \u2192 <code>\u2026\u2026</code>\uFF0C<code>--</code> \u2192 <code>\u2014\u2014</code>\uFF09</span></label>
-      <div class="form-error" hidden></div>
-    </form>`,
-    onSubmit: async () => {
-      const form = id("typeset-form");
-      const currentText = state.editorRuntime?.getDocumentText?.() ?? "";
-      const result = typesetChineseText(currentText, {
-        docType,
-        indent: isPlain && Boolean(form?.querySelector('[name="indent"]')?.checked),
-        normalizeBlankLines: Boolean(form?.querySelector('[name="normalizeBlankLines"]')?.checked),
-        fixPunctuation: Boolean(form?.querySelector('[name="fixPunctuation"]')?.checked)
-      });
-      if (!result.changed) {
-        notify("\u5F53\u524D\u7AE0\u8282\u6392\u7248\u5DF2\u7ECF\u5F88\u6574\u6D01\uFF0C\u65E0\u9700\u6539\u52A8\u3002");
-        return;
-      }
-      state.editorRuntime.replaceDocumentText(result.text);
-      notify("\u5DF2\u5B8C\u6210\u4E00\u952E\u6392\u7248\uFF08\u53EF\u6309 Ctrl+Z \u64A4\u9500\uFF09\u3002");
-    }
-  });
-}
-function openImportManuscriptModal(bookId) {
-  const book = state.books.find((item) => item.id === bookId);
-  if (!book) return;
-  if (!["owner", "editor"].includes(book.role)) {
-    notify("\u53EA\u6709\u4E66\u4E3B\u548C\u7F16\u8F91\u8005\u53EF\u4EE5\u5BFC\u5165\u6587\u7A3F\u3002", { type: "error" });
-    return;
-  }
-  let rawText = "";
-  let fileName = "";
-  let parsed = { chapters: [], warning: "" };
-  const defaultDocType = book.defaultDocType === "plain" ? "plain" : "markdown";
-  const volumes = (book.volumes || []).map((v) => `<option value="${esc(v.id)}">${esc(v.title)}</option>`).join("");
-  openModal({
-    title: `\u5BFC\u5165\u6587\u7A3F\uFF08\u81EA\u52A8\u5206\u7AE0\uFF09 \xB7 ${book.title || "\u672A\u547D\u540D\u4E66\u7C4D"}`,
-    wide: true,
-    submitLabel: "\u5F00\u59CB\u5BFC\u5165",
-    body: `<form id="import-manuscript-form" class="form-stack">
-      <p class="hint-text">\u9009\u62E9\u672C\u5730 <code>.txt</code> \u6216 <code>.md</code> \u6587\u7A3F\uFF0C\u81EA\u52A8\u8BC6\u522B\u7AE0\u56DE\u6807\u9898\u5E76\u6279\u91CF\u521B\u5EFA\u7AE0\u8282\uFF08\u5355\u6B21\u6700\u591A 500 \u7AE0\uFF09\u3002</p>
-      <label class="field-label">\u9009\u62E9\u6587\u7A3F\u6587\u4EF6<input type="file" name="file" accept=".txt,.md,.markdown,text/plain,text/markdown" required></label>
-      <div class="plugin-access-row" style="margin:0">
-        <label class="field-label">\u5206\u7AE0\u65B9\u5F0F<select name="mode">
-          <option value="auto" selected>\u667A\u80FD\u8BC6\u522B\uFF08\u7B2CX\u7AE0/\u56DE/\u8282\u3001\u5E8F\u7AE0\u3001Chapter \u7B49\uFF09</option>
-          <option value="markdown">\u6309 Markdown \u4E00/\u4E8C\u7EA7\u6807\u9898\uFF08# / ##\uFF09</option>
-          <option value="single">\u6574\u7BC7\u5408\u5E76\u4E3A\u5355\u4E2A\u7AE0\u8282</option>
-          <option value="regex">\u81EA\u5B9A\u4E49\u6807\u9898\u6B63\u5219</option>
-        </select></label>
-        <label class="field-label">\u7AE0\u8282\u683C\u5F0F<select name="docType">
-          <option value="plain" ${defaultDocType === "plain" ? "selected" : ""}>\u7EAF\u6587\u672C</option>
-          <option value="markdown" ${defaultDocType === "markdown" ? "selected" : ""}>Markdown</option>
-        </select></label>
-        <label class="field-label" data-import-regex-wrap hidden style="grid-column:1 / -1">\u81EA\u5B9A\u4E49\u6B63\u5219\uFF08\u5339\u914D\u6574\u884C\u4F5C\u4E3A\u7AE0\u8282\u6807\u9898\uFF09<input type="text" name="customPattern" placeholder="\u4F8B\u5982\uFF1A^\u7B2C[0-9]+\u8BDD"></label>
-        <label class="field-label" style="grid-column:1 / -1">\u5BFC\u5165\u5230\u5206\u5377<select name="volumeId"><option value="">\u672A\u5206\u5377</option>${volumes}</select></label>
-      </div>
-      <div data-import-summary class="hint-text">\u5C1A\u672A\u9009\u62E9\u6587\u4EF6\u3002</div>
-      <div data-import-preview class="import-preview-list" hidden></div>
-      <div class="form-error" hidden></div>
-    </form>`,
-    onSubmit: async () => {
-      setModalError("");
-      if (!rawText.trim()) {
-        setModalError("\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u975E\u7A7A\u7684 TXT \u6216 Markdown \u6587\u4EF6\u3002");
-        return false;
-      }
-      if (!parsed.chapters.length) {
-        setModalError(parsed.warning || "\u672A\u80FD\u89E3\u6790\u51FA\u6709\u6548\u7AE0\u8282\u3002");
-        return false;
-      }
-      const form = id("import-manuscript-form");
-      const docType = form?.querySelector('[name="docType"]')?.value === "plain" ? "plain" : "markdown";
-      const volumeId = form?.querySelector('[name="volumeId"]')?.value || null;
-      const summaryEl = els.modalBody.querySelector("[data-import-summary]");
-      let firstCreatedId = null;
-      let created = 0;
-      for (const ch of parsed.chapters) {
-        if (summaryEl) summaryEl.textContent = `\u6B63\u5728\u5BFC\u5165 ${created + 1} / ${parsed.chapters.length}\uFF1A${ch.title}\u2026`;
-        const res = await api.post(`/api/books/${encodeURIComponent(bookId)}/chapters`, {
-          title: ch.title,
-          content: ch.content,
-          docType,
-          volumeId
-        });
-        if (!firstCreatedId && res?.chapter?.id) firstCreatedId = res.chapter.id;
-        created += 1;
-      }
-      await refreshLibrary({ bookId, keepEditor: true });
-      if (firstCreatedId) await openChapter(bookId, firstCreatedId);
-      notify(`\u5DF2\u6210\u529F\u5BFC\u5165 ${created} \u4E2A\u7AE0\u8282\u3002`);
-    }
-  });
-  const refreshPreview = () => {
-    const form = id("import-manuscript-form");
-    const mode = form?.querySelector('[name="mode"]')?.value || "auto";
-    const customPattern = form?.querySelector('[name="customPattern"]')?.value || "";
-    const regexWrap = els.modalBody.querySelector("[data-import-regex-wrap]");
-    if (regexWrap) regexWrap.hidden = mode !== "regex";
-    const summaryEl = els.modalBody.querySelector("[data-import-summary]");
-    const previewEl = els.modalBody.querySelector("[data-import-preview]");
-    if (!rawText) {
-      if (summaryEl) summaryEl.textContent = "\u5C1A\u672A\u9009\u62E9\u6587\u4EF6\u3002";
-      if (previewEl) previewEl.hidden = true;
-      return;
-    }
-    const baseTitle = fileName.replace(/\.(txt|md|markdown)$/i, "") || "\u5BFC\u5165\u7AE0\u8282";
-    parsed = splitManuscriptIntoChapters(rawText, { mode, customPattern, defaultTitle: baseTitle });
-    const totalWords = parsed.chapters.reduce((sum, ch) => sum + (ch.wordCount || 0), 0);
-    if (summaryEl) {
-      summaryEl.textContent = parsed.chapters.length ? `\u8BC6\u522B\u5230 ${parsed.chapters.length} \u7AE0\uFF0C\u7EA6 ${totalWords.toLocaleString()} \u5B57${parsed.warning ? `\uFF08${parsed.warning}\uFF09` : ""}` : parsed.warning || "\u672A\u89E3\u6790\u5230\u7AE0\u8282\u3002";
-    }
-    if (previewEl) {
-      if (!parsed.chapters.length) {
-        previewEl.hidden = true;
-        previewEl.innerHTML = "";
-      } else {
-        previewEl.hidden = false;
-        previewEl.innerHTML = parsed.chapters.slice(0, 60).map((ch, idx) => `<div class="import-preview-row"><span>${idx + 1}. ${esc(ch.title)}</span><small>${ch.wordCount} \u5B57</small></div>`).join("") + (parsed.chapters.length > 60 ? `<div class="import-preview-row"><span>\u2026 \u5176\u4F59 ${parsed.chapters.length - 60} \u7AE0</span><small></small></div>` : "");
-      }
-    }
-    setModalError("");
-  };
-  els.modalBody.onchange = async (event) => {
-    const fileInput = event.target.closest('input[type="file"]');
-    if (fileInput) {
-      const file = fileInput.files?.[0];
-      if (!file) {
-        rawText = "";
-        fileName = "";
-        refreshPreview();
-        return;
-      }
-      if (file.size > 20 * 1024 * 1024) {
-        setModalError("\u5355\u4E2A\u6587\u7A3F\u6587\u4EF6\u4E0D\u80FD\u8D85\u8FC7 20 MB\u3002");
-        return;
-      }
-      fileName = file.name || "";
-      rawText = await file.text();
-      const docTypeSelect = els.modalBody.querySelector('[name="docType"]');
-      if (docTypeSelect && /\.(md|markdown)$/i.test(fileName)) docTypeSelect.value = "markdown";
-      refreshPreview();
-      return;
-    }
-    if (event.target.closest('[name="mode"]')) refreshPreview();
-  };
-  els.modalBody.oninput = (event) => {
-    if (event.target.closest('[name="customPattern"]')) refreshPreview();
-  };
 }
 function awaitSafe(value) {
   if (value && typeof value.catch === "function") value.catch((error) => console.error(error));
