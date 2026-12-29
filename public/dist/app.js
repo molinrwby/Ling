@@ -1130,6 +1130,156 @@ function createReleaseNotesController({ api: api2, getAccountId, doc = globalThi
   return { check: () => open(false), openHistory: () => open(true), reset };
 }
 
+// public/src/writing-tools.mjs
+var AUTO_HEADING_RE = /^(?:[ \t\u3000]*)(?:(?:第[零一二三四五六七八九十百千万两〇0-9]{1,9}[章节回卷节集部话])(?:[\s：:·—\-、.，,].{0,80})?|(?:序章|楔子|引子|前言|尾声|终章|后记|番外(?:\s*[一二三四五六七八九十0-9]*)?)(?:[\s：:·—\-].{0,60})?|(?:Chapter|Prologue|Epilogue)\s*[0-9IVXLC]*(?:[\s：:.\-].{0,80})?)[ \t\u3000]*$/i;
+var MD_HEADING_RE = /^#{1,2}\s+(.+?)\s*#*\s*$/;
+var MAX_IMPORT_CHAPTERS = 500;
+function countDraftWords(text) {
+  const s = String(text || "");
+  const cjk = (s.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length;
+  const latin = (s.replace(/[\u4e00-\u9fff\u3400-\u4dbf]/g, " ").match(/[A-Za-z0-9_]+/g) || []).length;
+  return cjk + latin;
+}
+function normalizeNewlines(raw) {
+  return String(raw || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+}
+function cleanTitle(line, fallback) {
+  const cleaned = String(line || "").replace(/^#{1,6}\s+/, "").replace(/\s*#+\s*$/, "").trim().slice(0, 120);
+  return cleaned || fallback;
+}
+function splitManuscriptIntoChapters(rawText, { mode = "auto", customPattern = "", defaultTitle = "\u5BFC\u5165\u7AE0\u8282" } = {}) {
+  const text = normalizeNewlines(rawText);
+  if (!text.trim()) return { chapters: [], warning: "\u6587\u4EF6\u5185\u5BB9\u4E3A\u7A7A\u3002" };
+  const fallbackTitle = cleanTitle(defaultTitle, "\u5BFC\u5165\u7AE0\u8282");
+  if (mode === "single") {
+    const content = text.trim();
+    return { chapters: [{ title: fallbackTitle, content, wordCount: countDraftWords(content) }], warning: "" };
+  }
+  let customRe = null;
+  if (mode === "regex") {
+    const pattern2 = String(customPattern || "").trim();
+    if (!pattern2) return { chapters: [], warning: "\u8BF7\u8F93\u5165\u7528\u4E8E\u8BC6\u522B\u7AE0\u8282\u6807\u9898\u7684\u6B63\u5219\u8868\u8FBE\u5F0F\u3002" };
+    try {
+      customRe = new RegExp(pattern2, "i");
+    } catch (error) {
+      return { chapters: [], warning: `\u6B63\u5219\u8868\u8FBE\u5F0F\u65E0\u6548\uFF1A${error.message}` };
+    }
+  }
+  const lines = text.split("\n");
+  const buildFromIndices = (matches) => {
+    if (!matches.length) {
+      const content = text.trim();
+      return { chapters: [{ title: fallbackTitle, content, wordCount: countDraftWords(content) }], warning: "\u672A\u68C0\u6D4B\u5230\u7AE0\u8282\u6807\u9898\uFF0C\u5DF2\u5408\u5E76\u4E3A\u5355\u7AE0\u3002" };
+    }
+    const chapters = [];
+    const preface = lines.slice(0, matches[0].line).join("\n").trim();
+    if (preface) {
+      chapters.push({ title: "\u5E8F\u8A00", content: preface, wordCount: countDraftWords(preface) });
+    }
+    for (let i = 0; i < matches.length; i += 1) {
+      const start = matches[i].line + 1;
+      const end = i + 1 < matches.length ? matches[i + 1].line : lines.length;
+      const title = cleanTitle(matches[i].title, `\u7B2C ${chapters.length + 1} \u7AE0`);
+      const content = lines.slice(start, end).join("\n").trim();
+      chapters.push({ title, content, wordCount: countDraftWords(content) });
+    }
+    if (chapters.length > MAX_IMPORT_CHAPTERS) {
+      return {
+        chapters: chapters.slice(0, MAX_IMPORT_CHAPTERS),
+        warning: `\u68C0\u6D4B\u5230 ${chapters.length} \u7AE0\uFF0C\u5DF2\u622A\u53D6\u524D ${MAX_IMPORT_CHAPTERS} \u7AE0\u3002`
+      };
+    }
+    return { chapters, warning: "" };
+  };
+  const scan = (matcher, respectFences = false) => {
+    const hits = [];
+    let inFence = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (respectFences && /^\s*(```|~~~)/.test(line)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const title = matcher(line);
+      if (title != null) hits.push({ line: i, title });
+    }
+    return hits;
+  };
+  if (mode === "markdown") {
+    const hits = scan((line) => {
+      const m = line.match(MD_HEADING_RE);
+      return m ? m[1] : null;
+    }, true);
+    return buildFromIndices(hits);
+  }
+  if (mode === "regex") {
+    const hits = scan((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.length > 140) return null;
+      return customRe.test(trimmed) ? trimmed : null;
+    }, false);
+    return buildFromIndices(hits);
+  }
+  const autoHits = scan((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.length > 100) return null;
+    return AUTO_HEADING_RE.test(trimmed) ? trimmed : null;
+  }, true);
+  if (autoHits.length) return buildFromIndices(autoHits);
+  const mdHits = scan((line) => {
+    const m = line.match(MD_HEADING_RE);
+    return m ? m[1] : null;
+  }, true);
+  return buildFromIndices(mdHits);
+}
+function fixChinesePunctuationLine(line) {
+  return line.replace(/\.{6}/g, "\u2026\u2026").replace(/\.{3}/g, "\u2026\u2026").replace(/--+/g, "\u2014\u2014");
+}
+function typesetChineseText(rawText, { docType = "plain", indent = true, normalizeBlankLines = true, fixPunctuation = false } = {}) {
+  const original = String(rawText ?? "");
+  const normalized = normalizeNewlines(original);
+  const lines = normalized.split("\n");
+  const out = [];
+  let inFence = false;
+  let blankRun = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    let line = lines[i].replace(/[ \t\u3000]+$/g, "");
+    if (docType === "markdown" && /^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      blankRun = 0;
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(lines[i]);
+      continue;
+    }
+    if (!line.trim()) {
+      blankRun += 1;
+      if (!normalizeBlankLines || blankRun <= 1) out.push("");
+      continue;
+    }
+    blankRun = 0;
+    if (docType === "markdown") {
+      const isStructural = /^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s|[-*_]{3,}\s*$|\|)/.test(line);
+      if (!isStructural && fixPunctuation) line = fixChinesePunctuationLine(line);
+      out.push(line);
+    } else {
+      let body = line.replace(/^[ \t\u3000]+/g, "");
+      if (fixPunctuation) body = fixChinesePunctuationLine(body);
+      out.push(indent ? `\u3000\u3000${body}` : body);
+    }
+  }
+  while (out.length && out[0] === "") out.shift();
+  while (out.length && out[out.length - 1] === "") out.pop();
+  const text = out.join("\n");
+  return {
+    text,
+    changed: text !== original
+  };
+}
+
 // public/src/snapshot-sync.mjs
 var pattern = /^ling-([a-f0-9]{64})\.json$/;
 var indexPattern = /^ling-index-([a-f0-9]{64})\.json$/;
@@ -1540,6 +1690,13 @@ var state = {
   modalOpen: false,
   modalSubmit: null,
   focusMode: false,
+  typewriterMode: (() => {
+    try {
+      return localStorage.getItem("ling.typewriterMode") === "1";
+    } catch {
+      return false;
+    }
+  })(),
   sidebarOpen: false,
   outlineOpen: false,
   saveTimer: null,
@@ -1892,6 +2049,7 @@ function applyPreferences() {
   if (P.paper) style.setProperty("--editor-bg", P.paper);
   if (!els.appView) return;
   els.appView.classList.toggle("focus-mode", !!state.focusMode);
+  els.appView.classList.toggle("typewriter-mode", !!state.typewriterMode);
   els.appView.classList.toggle("sidebar-collapsed", !!P.sidebarCollapsed);
   els.appView.classList.toggle("sidebar-open", !!state.sidebarOpen);
   const directoryOpen = !state.focusMode && (isMobileViewport() ? state.sidebarOpen : !P.sidebarCollapsed);
@@ -4841,6 +4999,7 @@ function openBookMenu(bookId, trigger) {
       }
     } },
     editable && { label: "\u65B0\u5EFA\u7AE0\u8282", run: () => openChapterForm({ bookId }) },
+    editable && { label: "\u5BFC\u5165\u6587\u7A3F\uFF08\u81EA\u52A8\u5206\u7AE0\uFF09\u2026", run: () => openImportManuscriptModal(bookId) },
     editable && { label: "\u65B0\u5EFA\u5206\u5377", run: () => openVolumeForm(bookId) },
     editable && { label: "\u7F16\u8F91\u4E66\u7C4D\u4FE1\u606F", run: () => openBookForm(book) },
     state.authMode === "local" && { label: "\u7F51\u76D8\u540C\u6B65\u2026", run: () => openSnapshotSync(book) },
@@ -6742,6 +6901,194 @@ function toggleFocus(force) {
     }
   }
 }
+var typewriterFrame = 0;
+function scheduleTypewriterCenter() {
+  if (!state.typewriterMode || typewriterFrame || !state.editorRuntime?.centerCaretInViewport) return;
+  typewriterFrame = requestAnimationFrame(() => {
+    typewriterFrame = 0;
+    if (state.typewriterMode) state.editorRuntime?.centerCaretInViewport?.();
+  });
+}
+function toggleTypewriterMode(force) {
+  const want = force === void 0 ? !state.typewriterMode : Boolean(force);
+  state.typewriterMode = want;
+  try {
+    localStorage.setItem("ling.typewriterMode", want ? "1" : "0");
+  } catch {
+  }
+  els.appView?.classList.toggle("typewriter-mode", want);
+  if (want) scheduleTypewriterCenter();
+  notify(want ? "\u5DF2\u5F00\u542F\u6253\u5B57\u673A\u6A21\u5F0F\uFF1A\u8F93\u5165\u65F6\u5149\u6807\u884C\u5C06\u81EA\u52A8\u4FDD\u6301\u5C45\u4E2D\u3002" : "\u5DF2\u5173\u95ED\u6253\u5B57\u673A\u6A21\u5F0F\u3002", { duration: 2200 });
+}
+function openTypesetModal() {
+  if (!state.chapter || !state.editorRuntime) {
+    notify("\u8BF7\u5148\u6253\u5F00\u4E00\u4E2A\u7AE0\u8282\u3002");
+    return;
+  }
+  if (!canEdit() || state.editorReadOnly) {
+    notify("\u5F53\u524D\u7AE0\u8282\u4E3A\u53EA\u8BFB\u72B6\u6001\uFF0C\u4E0D\u80FD\u6392\u7248\u3002", { type: "error" });
+    return;
+  }
+  const docType = state.chapter.docType || "markdown";
+  if (docType === "rich") {
+    notify("\u5BCC\u6587\u672C\u7AE0\u8282\u4FDD\u7559\u53EF\u89C6\u5316\u6392\u7248\uFF0C\u8BF7\u4F7F\u7528\u5BCC\u6587\u672C\u5DE5\u5177\u680F\u8C03\u6574\u683C\u5F0F\u3002", { type: "info" });
+    return;
+  }
+  const isPlain = docType === "plain";
+  openModal({
+    title: `\u4E2D\u6587\u4E00\u952E\u6392\u7248 \xB7 ${state.chapter.title || "\u5F53\u524D\u7AE0\u8282"}`,
+    submitLabel: "\u5E94\u7528\u6392\u7248",
+    body: `<form id="typeset-form" class="form-stack">
+      <p class="hint-text">\u6574\u7406\u5F53\u524D${isPlain ? "\u7EAF\u6587\u672C" : " Markdown "}\u7AE0\u8282\u7684\u6BB5\u843D\u4E0E\u7A7A\u884C\uFF1B\u652F\u6301\u6309 <kbd>Ctrl+Z</kbd> \u4E00\u952E\u64A4\u9500\u3002</p>
+      ${isPlain ? '<label class="disposition-book-row"><input type="checkbox" name="indent" checked><span>\u6BB5\u9996\u81EA\u52A8\u52A0\u4E24\u4E2A\u5168\u89D2\u7A7A\u683C\uFF08\u3000\u3000\uFF09</span></label>' : '<p class="hint-text">Markdown \u6A21\u5F0F\u4F1A\u81EA\u52A8\u4FDD\u62A4\u4EE3\u7801\u5757\u3001\u6807\u9898\u3001\u5F15\u7528\u548C\u5217\u8868\u7ED3\u6784\u3002</p>'}
+      <label class="disposition-book-row"><input type="checkbox" name="normalizeBlankLines" checked><span>\u6E05\u7406\u884C\u5C3E\u591A\u4F59\u7A7A\u683C\uFF0C\u5E76\u5C06\u8FDE\u7EED\u7A7A\u884C\u5408\u5E76\u4E3A\u5355\u4E2A\u7A7A\u884C</span></label>
+      <label class="disposition-book-row"><input type="checkbox" name="fixPunctuation"><span>\u6807\u70B9\u89C4\u8303\uFF08<code>...</code> \u2192 <code>\u2026\u2026</code>\uFF0C<code>--</code> \u2192 <code>\u2014\u2014</code>\uFF09</span></label>
+      <div class="form-error" hidden></div>
+    </form>`,
+    onSubmit: async () => {
+      const form = id("typeset-form");
+      const currentText = state.editorRuntime?.getDocumentText?.() ?? "";
+      const result = typesetChineseText(currentText, {
+        docType,
+        indent: isPlain && Boolean(form?.querySelector('[name="indent"]')?.checked),
+        normalizeBlankLines: Boolean(form?.querySelector('[name="normalizeBlankLines"]')?.checked),
+        fixPunctuation: Boolean(form?.querySelector('[name="fixPunctuation"]')?.checked)
+      });
+      if (!result.changed) {
+        notify("\u5F53\u524D\u7AE0\u8282\u6392\u7248\u5DF2\u7ECF\u5F88\u6574\u6D01\uFF0C\u65E0\u9700\u6539\u52A8\u3002");
+        return;
+      }
+      state.editorRuntime.replaceDocumentText(result.text);
+      notify("\u5DF2\u5B8C\u6210\u4E00\u952E\u6392\u7248\uFF08\u53EF\u6309 Ctrl+Z \u64A4\u9500\uFF09\u3002");
+    }
+  });
+}
+function openImportManuscriptModal(bookId) {
+  const book = state.books.find((item) => item.id === bookId);
+  if (!book) return;
+  if (!["owner", "editor"].includes(book.role)) {
+    notify("\u53EA\u6709\u4E66\u4E3B\u548C\u7F16\u8F91\u8005\u53EF\u4EE5\u5BFC\u5165\u6587\u7A3F\u3002", { type: "error" });
+    return;
+  }
+  let rawText = "";
+  let fileName = "";
+  let parsed = { chapters: [], warning: "" };
+  const defaultDocType = book.defaultDocType === "plain" ? "plain" : "markdown";
+  const volumes = (book.volumes || []).map((v) => `<option value="${esc(v.id)}">${esc(v.title)}</option>`).join("");
+  openModal({
+    title: `\u5BFC\u5165\u6587\u7A3F\uFF08\u81EA\u52A8\u5206\u7AE0\uFF09 \xB7 ${book.title || "\u672A\u547D\u540D\u4E66\u7C4D"}`,
+    wide: true,
+    submitLabel: "\u5F00\u59CB\u5BFC\u5165",
+    body: `<form id="import-manuscript-form" class="form-stack">
+      <p class="hint-text">\u9009\u62E9\u672C\u5730 <code>.txt</code> \u6216 <code>.md</code> \u6587\u7A3F\uFF0C\u81EA\u52A8\u8BC6\u522B\u7AE0\u56DE\u6807\u9898\u5E76\u6279\u91CF\u521B\u5EFA\u7AE0\u8282\uFF08\u5355\u6B21\u6700\u591A 500 \u7AE0\uFF09\u3002</p>
+      <label class="field-label">\u9009\u62E9\u6587\u7A3F\u6587\u4EF6<input type="file" name="file" accept=".txt,.md,.markdown,text/plain,text/markdown" required></label>
+      <div class="plugin-access-row" style="margin:0">
+        <label class="field-label">\u5206\u7AE0\u65B9\u5F0F<select name="mode">
+          <option value="auto" selected>\u667A\u80FD\u8BC6\u522B\uFF08\u7B2CX\u7AE0/\u56DE/\u8282\u3001\u5E8F\u7AE0\u3001Chapter \u7B49\uFF09</option>
+          <option value="markdown">\u6309 Markdown \u4E00/\u4E8C\u7EA7\u6807\u9898\uFF08# / ##\uFF09</option>
+          <option value="single">\u6574\u7BC7\u5408\u5E76\u4E3A\u5355\u4E2A\u7AE0\u8282</option>
+          <option value="regex">\u81EA\u5B9A\u4E49\u6807\u9898\u6B63\u5219</option>
+        </select></label>
+        <label class="field-label">\u7AE0\u8282\u683C\u5F0F<select name="docType">
+          <option value="plain" ${defaultDocType === "plain" ? "selected" : ""}>\u7EAF\u6587\u672C</option>
+          <option value="markdown" ${defaultDocType === "markdown" ? "selected" : ""}>Markdown</option>
+        </select></label>
+        <label class="field-label" data-import-regex-wrap hidden style="grid-column:1 / -1">\u81EA\u5B9A\u4E49\u6B63\u5219\uFF08\u5339\u914D\u6574\u884C\u4F5C\u4E3A\u7AE0\u8282\u6807\u9898\uFF09<input type="text" name="customPattern" placeholder="\u4F8B\u5982\uFF1A^\u7B2C[0-9]+\u8BDD"></label>
+        <label class="field-label" style="grid-column:1 / -1">\u5BFC\u5165\u5230\u5206\u5377<select name="volumeId"><option value="">\u672A\u5206\u5377</option>${volumes}</select></label>
+      </div>
+      <div data-import-summary class="hint-text">\u5C1A\u672A\u9009\u62E9\u6587\u4EF6\u3002</div>
+      <div data-import-preview class="import-preview-list" hidden></div>
+      <div class="form-error" hidden></div>
+    </form>`,
+    onSubmit: async () => {
+      setModalError("");
+      if (!rawText.trim()) {
+        setModalError("\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u975E\u7A7A\u7684 TXT \u6216 Markdown \u6587\u4EF6\u3002");
+        return false;
+      }
+      if (!parsed.chapters.length) {
+        setModalError(parsed.warning || "\u672A\u80FD\u89E3\u6790\u51FA\u6709\u6548\u7AE0\u8282\u3002");
+        return false;
+      }
+      const form = id("import-manuscript-form");
+      const docType = form?.querySelector('[name="docType"]')?.value === "plain" ? "plain" : "markdown";
+      const volumeId = form?.querySelector('[name="volumeId"]')?.value || null;
+      const summaryEl = els.modalBody.querySelector("[data-import-summary]");
+      let firstCreatedId = null;
+      let created = 0;
+      for (const ch of parsed.chapters) {
+        if (summaryEl) summaryEl.textContent = `\u6B63\u5728\u5BFC\u5165 ${created + 1} / ${parsed.chapters.length}\uFF1A${ch.title}\u2026`;
+        const res = await api.post(`/api/books/${encodeURIComponent(bookId)}/chapters`, {
+          title: ch.title,
+          content: ch.content,
+          docType,
+          volumeId
+        });
+        if (!firstCreatedId && res?.chapter?.id) firstCreatedId = res.chapter.id;
+        created += 1;
+      }
+      await refreshLibrary({ bookId, keepEditor: true });
+      if (firstCreatedId) await openChapter(bookId, firstCreatedId);
+      notify(`\u5DF2\u6210\u529F\u5BFC\u5165 ${created} \u4E2A\u7AE0\u8282\u3002`);
+    }
+  });
+  const refreshPreview = () => {
+    const form = id("import-manuscript-form");
+    const mode = form?.querySelector('[name="mode"]')?.value || "auto";
+    const customPattern = form?.querySelector('[name="customPattern"]')?.value || "";
+    const regexWrap = els.modalBody.querySelector("[data-import-regex-wrap]");
+    if (regexWrap) regexWrap.hidden = mode !== "regex";
+    const summaryEl = els.modalBody.querySelector("[data-import-summary]");
+    const previewEl = els.modalBody.querySelector("[data-import-preview]");
+    if (!rawText) {
+      if (summaryEl) summaryEl.textContent = "\u5C1A\u672A\u9009\u62E9\u6587\u4EF6\u3002";
+      if (previewEl) previewEl.hidden = true;
+      return;
+    }
+    const baseTitle = fileName.replace(/\.(txt|md|markdown)$/i, "") || "\u5BFC\u5165\u7AE0\u8282";
+    parsed = splitManuscriptIntoChapters(rawText, { mode, customPattern, defaultTitle: baseTitle });
+    const totalWords = parsed.chapters.reduce((sum, ch) => sum + (ch.wordCount || 0), 0);
+    if (summaryEl) {
+      summaryEl.textContent = parsed.chapters.length ? `\u8BC6\u522B\u5230 ${parsed.chapters.length} \u7AE0\uFF0C\u7EA6 ${totalWords.toLocaleString()} \u5B57${parsed.warning ? `\uFF08${parsed.warning}\uFF09` : ""}` : parsed.warning || "\u672A\u89E3\u6790\u5230\u7AE0\u8282\u3002";
+    }
+    if (previewEl) {
+      if (!parsed.chapters.length) {
+        previewEl.hidden = true;
+        previewEl.innerHTML = "";
+      } else {
+        previewEl.hidden = false;
+        previewEl.innerHTML = parsed.chapters.slice(0, 60).map((ch, idx) => `<div class="import-preview-row"><span>${idx + 1}. ${esc(ch.title)}</span><small>${ch.wordCount} \u5B57</small></div>`).join("") + (parsed.chapters.length > 60 ? `<div class="import-preview-row"><span>\u2026 \u5176\u4F59 ${parsed.chapters.length - 60} \u7AE0</span><small></small></div>` : "");
+      }
+    }
+    setModalError("");
+  };
+  els.modalBody.onchange = async (event) => {
+    const fileInput = event.target.closest('input[type="file"]');
+    if (fileInput) {
+      const file = fileInput.files?.[0];
+      if (!file) {
+        rawText = "";
+        fileName = "";
+        refreshPreview();
+        return;
+      }
+      if (file.size > 20 * 1024 * 1024) {
+        setModalError("\u5355\u4E2A\u6587\u7A3F\u6587\u4EF6\u4E0D\u80FD\u8D85\u8FC7 20 MB\u3002");
+        return;
+      }
+      fileName = file.name || "";
+      rawText = await file.text();
+      const docTypeSelect = els.modalBody.querySelector('[name="docType"]');
+      if (docTypeSelect && /\.(md|markdown)$/i.test(fileName)) docTypeSelect.value = "markdown";
+      refreshPreview();
+      return;
+    }
+    if (event.target.closest('[name="mode"]')) refreshPreview();
+  };
+  els.modalBody.oninput = (event) => {
+    if (event.target.closest('[name="customPattern"]')) refreshPreview();
+  };
+}
 function awaitSafe(value) {
   if (value && typeof value.catch === "function") value.catch((error) => console.error(error));
 }
@@ -6824,6 +7171,20 @@ function paletteCatalog() {
     { id: "new-book", title: "\u65B0\u5EFA\u4E00\u672C\u4E66", hint: key("newBook"), keywords: "new book create \u4E66 \u65B0\u5EFA \u521B\u5EFA", run: () => runShortcutAction("newBook") },
     ...state.authMode === "local" ? [{ id: "snapshot-sync", title: "\u7F51\u76D8\u540C\u6B65 \xB7 \u5355\u4E66\u5FEB\u7167", keywords: "\u4E91\u540C\u6B65 \u6536\u53D1 \u5BFC\u5165 \u5BFC\u51FA sync", run: () => openSnapshotSync() }] : [],
     { id: "new-chapter", title: "\u65B0\u5EFA\u7AE0\u8282", hint: key("newChapter"), keywords: "new chapter \u7AE0\u8282 \u65B0\u5EFA \u521B\u5EFA", run: () => runShortcutAction("newChapter") },
+    { id: "import-manuscript", title: "\u5BFC\u5165\u6587\u7A3F\uFF08TXT / Markdown \u81EA\u52A8\u5206\u7AE0\uFF09", keywords: "import txt markdown split chapter \u5BFC\u5165 \u5206\u7AE0 \u6587\u7A3F \u6279\u91CF", run: () => {
+      const book = activeBook();
+      if (!book) {
+        notify("\u5148\u65B0\u5EFA\u6216\u6253\u5F00\u4E00\u672C\u4E66\u3002");
+        return;
+      }
+      if (!["owner", "editor"].includes(book.role)) {
+        notify("\u53EA\u6709\u4E66\u4E3B\u548C\u7F16\u8F91\u8005\u53EF\u4EE5\u5BFC\u5165\u6587\u7A3F\u3002", { type: "error" });
+        return;
+      }
+      openImportManuscriptModal(book.id);
+    } },
+    { id: "typeset-chinese", title: "\u4E2D\u6587\u4E00\u952E\u6392\u7248\uFF08\u5F53\u524D\u7AE0\u8282\uFF09", keywords: "typeset format indent punctuation \u6392\u7248 \u7F29\u8FDB \u6807\u70B9 \u7A7A\u884C \u6574\u7406", run: () => openTypesetModal() },
+    { id: "typewriter-mode", title: state.typewriterMode ? "\u5173\u95ED\u6253\u5B57\u673A\u6A21\u5F0F" : "\u5F00\u542F\u6253\u5B57\u673A\u6A21\u5F0F\uFF08\u5149\u6807\u5C45\u4E2D\uFF09", hint: state.typewriterMode ? "\u5DF2\u5F00\u542F" : "\u672A\u5F00\u542F", keywords: "typewriter center scroll \u6253\u5B57\u673A \u5C45\u4E2D \u6EDA\u52A8 \u4E13\u6CE8", run: () => toggleTypewriterMode() },
     { id: "new-volume", title: "\u65B0\u5EFA\u5206\u5377", keywords: "volume \u5206\u5377 \u65B0\u5EFA \u521B\u5EFA", run: () => {
       const book = activeBook();
       if (!book) {
@@ -7002,8 +7363,12 @@ function bindGlobalEvents() {
   };
   els.main?.addEventListener("scroll", scheduleWritingPosition, { passive: true });
   document.addEventListener("selectionchange", () => {
-    if (els.editor?.contains(window.getSelection()?.focusNode)) scheduleWritingPosition();
+    if (els.editor?.contains(window.getSelection()?.focusNode)) {
+      scheduleWritingPosition();
+      scheduleTypewriterCenter();
+    }
   });
+  els.editor?.addEventListener("input", () => scheduleTypewriterCenter(), true);
   window.addEventListener("pagehide", rememberWritingPosition);
   if (typeof ResizeObserver === "function") {
     const resizeObserver = new ResizeObserver(() => positionEditorResizer());

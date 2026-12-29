@@ -63376,6 +63376,36 @@ async function createEditorRuntime({ chapter, mount, user, desktop = false, read
     },
     flushLocal,
     insertText: insertTextAtSelection,
+    getDocumentText() {
+      if (currentType !== "rich") return view ? view.state.doc.toString() : "";
+      return editor ? editor.getText() : "";
+    },
+    replaceDocumentText(nextText) {
+      if (readOnly2 || currentType === "rich" || !view) return false;
+      const value = String(nextText ?? "");
+      if (value === view.state.doc.toString()) return false;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } });
+      view.focus();
+      return true;
+    },
+    centerCaretInViewport() {
+      let rect = null;
+      try {
+        if (currentType !== "rich" && view) rect = view.coordsAtPos(view.state.selection.main.head);
+        else if (editor) rect = editor.view.coordsAtPos(editor.state.selection.head);
+      } catch {
+        rect = null;
+      }
+      if (!rect || !Number.isFinite(rect.top)) return false;
+      const scroller = mount.closest(".main") || document.scrollingElement;
+      if (!scroller) return false;
+      const box = scroller === document.scrollingElement ? { top: 0, height: window.innerHeight } : scroller.getBoundingClientRect();
+      const targetY = box.top + box.height * 0.45;
+      const delta = rect.top - targetY;
+      if (Math.abs(delta) < 32) return false;
+      scroller.scrollBy({ top: delta, behavior: "smooth" });
+      return true;
+    },
     getSelectionText() {
       if (currentType !== "rich") return view ? view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to) : "";
       return editor ? editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to, "\n") : "";
